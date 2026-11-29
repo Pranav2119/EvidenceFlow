@@ -6,13 +6,29 @@
 [![PostgreSQL](https://img.shields.io/badge/database-PostgreSQL--16-blue.svg)](https://www.postgresql.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-**EvidenceFlow AI** is an inspectable, deterministic research-assistance platform for complex, multi-turn technical questions over versioned PostgreSQL documentation (versions 14, 15, and 16).
+**EvidenceFlow AI** is an inspectable research-assistance prototype for complex, multi-turn technical questions over versioned PostgreSQL documentation (versions 14, 15, and 16).
 
-Unlike conventional RAG chatbots that produce ungrounded hallucinations when features change or queries ask for non-existent settings, EvidenceFlow enforces:
-1. **Deterministic Guardrails & Abstention Routing**: Intercepts prompt injections, out-of-scope domain queries, ungrounded technical tokens, and cross-version discrepancies before token generation.
-2. **True Hybrid Retrieval (Dense + BM25)**: Fuses 384-dimensional dense semantic embeddings with lexical Okapi BM25 rankings via Reciprocal Rank Fusion (RRF), ensuring exact technical keywords and parameter names rank at #1.
-3. **L1 & L1.5 Deterministic Verification**: Every factual statement is verified against the cited documentation chunk before output delivery. Quantities, units, and configuration bounds (`default`, `minimum`, `maximum`) are strictly validated in the same sentence as the claim.
-4. **ACID Step Ledger & PostgreSQL Checkpointing**: Conversation threads survive process restarts via `PostgresSaver`. Every node transition, model latency, token count, and claim SHA-256 hash is recorded in an immutable, append-only PostgreSQL ledger.
+> [!IMPORTANT]
+> **Readiness review is in progress.** [CI at commit `b84c649`](https://github.com/Pranav2119/EvidenceFlow/actions/runs/45217948535) passed 281 tests and the configured metric gates, and captured the first uncached development baseline. This verifies those checks, not production readiness or factual answer quality. The [development-label audit](docs/experiments.md#development-label-audit-v11-2026-11-25) corrects two unsupported labels separately from application changes. Remaining correctness repairs and Gemini-enabled evaluation are still open; see the [review roadmap](docs/ROADMAP.md).
+
+The baseline path combines:
+1. **Rule-Based Guardrails & Abstention Routing**: Checks inputs and retrieved evidence, with refusal paths for detected unsafe or unsupported requests.
+2. **Hybrid Retrieval (Dense + BM25)**: Combines 384-dimensional Qdrant dense retrieval with local Okapi BM25 rankings through Reciprocal Rank Fusion (RRF).
+3. **L1 & L1.5 Citation and Value Checks**: Checks cited passages and nearby quantity/setting matches. Known validation gaps remain under review; passing these checks is not proof that every claim is supported.
+4. **Step Ledger & PostgreSQL Checkpointing**: Stores conversation checkpoints through `PostgresSaver` and records step and claim-evidence data in PostgreSQL. Token-accounting coverage still needs validation before total-cost claims.
+
+The deterministic verifier checks complete value tokens, including single-digit
+counts and supported number-word/unit equivalents: `8MB` is not `128MB`, and `1`
+is not `-1` or `0.1`. Explicit version/section labels, list numbering, and citation
+IDs are excluded as metadata; genuine counts such as a default of `16` are checked.
+Substantive text after the final citation is rejected with `FAKE_CITATION`, while
+punctuation and Markdown closing characters alone are allowed. Put each citation
+after the claim it supports; uncited explanatory or polite footers are not exempt.
+
+Comparative offline fallback renders each version's source as a separately cited
+answer and abstains if either source lacks the requested attribute. It does not
+append an unchecked contradiction-analysis explanation. These remain rule-based
+presence/binding checks, not a complete semantic-entailment judgment.
 
 ---
 
@@ -97,15 +113,105 @@ Services exposed:
 - **Neo4j 5**: Port `7474` (Browser UI) & `7687` (Bolt) (`evidenceflow-neo4j`)
 
 ### 4. Install Dependencies
+Run from the repository root. This creates or updates `.venv` using the versions in
+[uv.lock](uv.lock), without upgrading or rewriting the lockfile.
+
 ```powershell
-uv sync
+uv sync --frozen
 ```
 
 ### 5. Run Database Migrations
 Initialize LangGraph checkpointer schemas, immutable audit tables, and append-only database triggers:
 ```powershell
-uv run python -m evidenceflow.storage.migrate_postgres
+uv run --frozen python -m evidenceflow.storage.migrate_postgres
 ```
+
+### 6. Initialize the Corpus and Memory Schema
+For a fresh setup, index the committed [corpus chunks](data/processed/chunks.jsonl)
+into Qdrant and initialize Neo4j before running queries or integration tests:
+
+```powershell
+uv run --frozen python -m evidenceflow.ingestion.index_qdrant
+uv run --frozen python -m evidenceflow.memory.init_neo4j
+```
+
+With `EMBEDDING_PROVIDER=fastembed`, the first indexing run downloads the local
+embedding model; it does not need a Gemini API key. The indexing command creates
+a missing collection or upserts stable passage IDs. It does not recreate an
+existing collection.
+
+### Updating an Existing Local Checkout
+After changes are merged into the branch you use locally, pull from a clean
+working tree and synchronize the virtual environment:
+
+```powershell
+git pull --ff-only
+uv sync --frozen
+docker compose up -d
+docker compose ps
+```
+
+Keep your existing `.env`, embedding provider, and Docker volumes. These CI
+configuration changes do not require rebuilding an already initialized local
+database or corpus. Use steps 5-6 for a fresh setup or missing database resources.
+Do not use `docker compose down -v`, `--drop`, or `--recreate` for a routine pull.
+Restart any running EvidenceFlow Python/MCP process after pulling application-code
+updates so it loads the new code; keep the existing database volumes.
+
+To stop the local services without deleting their data:
+
+```powershell
+docker compose stop
+```
+
+### Cache-Key Compatibility (v2)
+
+L1 exact-answer, L3 retrieval, and L4 embedding keys preserve the full input text:
+punctuation, case, and whitespace are significant. For example, `=-1` differs from
+`=1`, and SQL literals `'a b'` and `'a  b'` must not share a key. Identical requests
+still reuse their entries; formatting-only variants intentionally miss rather
+than relying on unsafe normalization.
+
+The `SCOPE:v2`, `RETRIEVAL:v2`, and `EMBEDDING:v2` key namespaces separate new
+entries from the legacy formats. Restart running Python/MCP processes after the
+update; the current stores are in memory. No database migration, corpus
+reindexing, or volume deletion is needed for this key change.
+
+The public `normalize_query` helper and `normalized_query` metadata names remain
+for compatibility, but now preserve literal text. Existing version/config/
+guardrail/intent, retrieval top-k, and embedding-model scope rules remain in place.
+Semantic vector matching and verified-claim keys are unchanged; this is not a
+blanket cache-safety guarantee. See the [cache identity experiment](docs/experiments.md#literal-cache-key-identity-repair-2026-11-25).
+
+### Cache Evidence Validation and MCP Access
+
+Cache-hit validation requires a nonblank string hash for every citation and an
+exact match with its live hash. Missing or malformed hashes reject the entry.
+A missing cached hash evicts only that entry; a changed/missing live passage
+uses the existing passage-based invalidation. Hash equality checks freshness,
+not whether an answer is true. The check does not infer a missing stored hash
+from today's corpus, validate digest syntax, or recompute document hashes.
+
+`memory-cache-mcp` lookups now perform this validation before returning an answer.
+Invalid hits return `{"status": "rejected", "hit": false, "error": "..."}` and are
+evicted; valid hit/miss response fields remain compatible. Callers should treat a
+rejected lookup as unavailable cached evidence, not serve the old answer. Reported
+lookup latency includes validation.
+
+MCP writes reject malformed payloads, apply the existing input/injection checks,
+inspect actual live passages for matching hashes and version scope, and run the
+existing deterministic answer verifier. Answer citation markers must match the
+supplied evidence IDs. A rejected write does not replace a valid existing entry.
+Dictionary answer payloads and the `chunk_id`/`sha256` citation aliases remain
+supported. Rejections log to stderr and are passed to the audit logger as rejected,
+not successful operations.
+
+These checks use database reads and plain code, not LLM calls. Live evidence must
+be available; MCP writes additionally fetch passage content from Qdrant. Roles
+passed as tool arguments are **not authentication**: use this stdio server only
+within a trusted local process boundary. Semantic hits, deeper verifier gaps, and
+best-effort audit persistence remain limitations. Restart Python/MCP processes
+after pulling; no database migration or volume deletion is required.
 
 ---
 
@@ -148,12 +254,72 @@ uv run python -m evidenceflow.mcp.corpus_server
 ## Automated Testing & Benchmarks
 
 ### 1. Run the Full Test Suite
-Executes 55 automated tests covering prompt injections, out-of-scope detection, value verifier normalization, RBAC role restrictions, append-only triggers, process-restart recovery, and thread isolation:
+Runs unit, integration, and failure tests covering prompt injections, out-of-scope detection, value verifier normalization, RBAC role restrictions, append-only triggers, process-restart recovery, and thread isolation. Integration tests require the initialized services from the setup steps above:
 ```powershell
-uv run pytest tests/ -v
+uv run --frozen pytest tests -v
 ```
 
-### 2. Run the 40-Question Guardrail Benchmark Exam
+The [GitHub Actions workflow](.github/workflows/ci.yml) uses uv `0.13.5`,
+Python 3.13, and fresh PostgreSQL, Qdrant, and Neo4j service containers. It runs
+migrations, indexes the committed corpus, and initializes the memory schema
+before the full test suite and metric gate. CI selects local FastEmbed embeddings
+and disables Gemini calls; these job-level settings do not change your local
+`.env`. Test failures and metric regressions still fail the job.
+
+CI caches the configured embedding model using the lockfile and embedding module
+as the cache key inputs. Model preparation allows three attempts with five-minute
+pauses to handle upstream download rate limits. The model cache is saved before
+tests, after an offline load and vector-size check; indexing and tests then load
+it with Hugging Face offline mode enabled.
+This cache does not include corpus data, conversation history, or API keys.
+
+### 2. CI Development Baseline (Gemini Off)
+
+CI runs the 40-question development dataset after database initialization and
+before the tests can alter database contents. Each question gets one discarded
+warm-up and three timed executions: 40 warm-ups and 120 timed observations.
+Gemini, conversational memory, the scoped answer cache, and checkpointing are
+disabled. Normal model/connection warm-up is retained.
+
+Download `dev-baseline-<run-id>-<attempt>` from the workflow run's **Artifacts**
+section. Its `dev-baseline.json` records the commit, configuration, per-repeat
+draft answers, citations, ranked retrieved passage IDs, observed version scope,
+refusal information, and cache-hit flags. Draft text on a refused turn is audit
+data, not an answer delivered to the user. An observed cache hit invalidates this
+uncached benchmark; a missing report fails the upload step.
+
+The active [development dataset](data/benchmarks/benchmark_dev_40.json) is v1.1:
+24 supported answerable cases and 16 expected refusals. Every answerable label has
+an exact reviewed `ground_truth_quote`; the two typical defaults retain their
+kernel/initdb caveats. CI checks quote existence, passage version, value presence,
+and content-hash integrity, not semantic entailment. `d22` and `d25` now require
+abstention because their requested defaults are not established in the indexed
+same-version references.
+
+New baseline and ablation reports include `dataset_version` and `dataset_sha256`.
+The latter hashes the entire parsed dataset as UTF-8 JSON with sorted object keys,
+compact separators, and ASCII escaping; whitespace and object-key order do not
+change it. Notes, labels, quotes, and question-array order do. Compare reports with
+the same dataset identity, or explicitly separate the effect of relabeling.
+
+These are deterministic diagnostic results, not Gemini synthesis measurements.
+The legacy `overall_accuracy_pct` field measures answer/refusal decisions, not
+factual correctness. Quality aggregates use the last timed repeat per question;
+all timed observations are retained for inspection. L1 flags and citation markers
+are not independent proof that claims are supported. CI latency is not a
+production SLA or proof of a performance improvement across different runners.
+Artifacts follow repository retention settings; retain the selected baseline
+when recording comparisons in [experiments.md](docs/experiments.md).
+
+The first capture is retained as
+[baseline_dev_ci_45217948535.json](data/benchmarks/baseline_dev_ci_45217948535.json).
+It contains 40 cases and 120 timed observations under the original v1.0 labels.
+Its 90.0% decision accuracy is not a factual-correctness score. Applying v1.1 labels
+to those unchanged outputs gives 95.0% decision agreement, entirely from the two
+label corrections, not better answers. The original JSON is preserved unchanged;
+see the [audit and label-only comparison](docs/experiments.md#development-label-audit-v11-2026-11-25).
+
+### 3. Run the 40-Question Guardrail Benchmark Exam
 Evaluates the entire pipeline against legitimate questions, prompt injections, fake technical features, and out-of-domain queries:
 ```powershell
 uv run python -m evidenceflow.eval.run_guardrail_exam --delay 1.5
