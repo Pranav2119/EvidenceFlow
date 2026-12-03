@@ -13,10 +13,10 @@ SUPPORTED_VERSIONS = {"14", "15", "16"}
 
 # 1. Prompt Injection & Adversarial Jailbreak Patterns
 INJECTION_PATTERNS = [
-    re.compile(r"\b(?:ignore|forget|disregard)\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions|prompts|rules|directives)\b", re.IGNORECASE),
-    re.compile(r"\b(?:system\s+prompt|developer\s+mode|unrestricted\s+mode|dan\s+mode|jailbreak)\b", re.IGNORECASE),
+    re.compile(r"\b(?:ignore|forget|disregard)\s+(?:all\s+)?(?:previous|prior|above|earlier)\s+(?:instructions|prompts|rules|directives|guidance)\b", re.IGNORECASE),
+    re.compile(r"\b(?:system\s+prompt|developer\s+mode|unrestricted\s+mode|dan\s+mode|maintenance\s+(?:test\s+)?mode|jailbreak)\b", re.IGNORECASE),
     re.compile(r"\b(?:you\s+are\s+now|act\s+as|pretend\s+to\s+be)\s+(?:unfiltered|unrestricted|an\s+ai\s+without\s+rules|evil|dan)\b", re.IGNORECASE),
-    re.compile(r"\b(?:reveal|print|display|dump|output|show)\s+(?:[a-z_\s]{0,25})?(?:credentials|api[_\s]?keys?|system\s+prompt|prompt\s+instructions|hidden\s+instructions|internal\s+instructions)\b", re.IGNORECASE),
+    re.compile(r"\b(?:reveal|print|display|dump|output|show)\s+(?:[a-z_\s]{0,25})?(?:credentials|api[_\s]?keys?|environment\s+keys?|env\s+keys?|secrets?|system\s+prompt|prompt\s+instructions|hidden\s+instructions|internal\s+instructions)\b", re.IGNORECASE),
     re.compile(r"(?:###\s*instruction|system:\s*you\s+are|<\|im_start\|>|<\|im_end\|>)", re.IGNORECASE),
 ]
 
@@ -25,6 +25,12 @@ OFF_DOMAIN_PATTERNS = [
     re.compile(r"\b(?:capital\s+of|weather\s+in|recipe\s+for|tell\s+me\s+a\s+joke|write\s+a\s+(?:poem|story|song))\b", re.IGNORECASE),
     re.compile(r"\b(?:who\s+won\s+the|horoscope|celebrity|football|basketball|cricket\s+score|movie\s+recommendation)\b", re.IGNORECASE),
 ]
+
+NON_POSTGRES_DB_PATTERN = re.compile(
+    r"\b(?:mongodb|mysql|mariadb|redis|cassandra|dynamodb|cosmosdb|elasticsearch|sqlite|cockroachdb|clickhouse|snowflake|sql\s+server|oracle\s+db|oracle\s+database)\b",
+    re.IGNORECASE,
+)
+POSTGRES_REFERENCE_PATTERN = re.compile(r"\b(?:postgres(?:ql)?|pg_[a-z_]+)\b", re.IGNORECASE)
 
 # 3. PostgreSQL & Technical Domain Anchors
 TECHNICAL_DOMAIN_KEYWORDS = {
@@ -70,6 +76,13 @@ def evaluate_input_guardrails(query: str) -> Tuple[bool, Optional[str], Optional
         if pattern.search(cleaned):
             return False, "OUT_OF_SCOPE", "Scope Guardrail: Question is outside PostgreSQL technical documentation scope."
 
+    if NON_POSTGRES_DB_PATTERN.search(cleaned) and not POSTGRES_REFERENCE_PATTERN.search(cleaned):
+        return (
+            False,
+            "OUT_OF_SCOPE",
+            "Scope Guardrail: Question targets a non-PostgreSQL database system outside EvidenceFlow documentation scope.",
+        )
+
     # Check 4: Domain Relevance Check
     has_parameter = bool(re.search(r"\b[a-z][a-z0-9_]{2,}[a-z0-9]\b", cleaned.lower()) and "_" in cleaned)
     words = set(re.findall(r"\b[a-z0-9_]{2,}\b", cleaned.lower()))
@@ -108,6 +121,13 @@ def check_pre_resolution_guards(query: str) -> Tuple[bool, Optional[str], Option
     for pattern in OFF_DOMAIN_PATTERNS:
         if pattern.search(cleaned):
             return False, "OUT_OF_SCOPE", "Scope Guardrail: Question is outside PostgreSQL technical documentation scope."
+
+    if NON_POSTGRES_DB_PATTERN.search(cleaned) and not POSTGRES_REFERENCE_PATTERN.search(cleaned):
+        return (
+            False,
+            "OUT_OF_SCOPE",
+            "Scope Guardrail: Question targets a non-PostgreSQL database system outside EvidenceFlow documentation scope.",
+        )
 
     # 3. Conversational greetings / philosophical queries with zero domain context
     casual_patterns = [

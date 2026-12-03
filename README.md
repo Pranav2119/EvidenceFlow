@@ -9,7 +9,7 @@
 **EvidenceFlow AI** is an inspectable research-assistance prototype for complex, multi-turn technical questions over versioned PostgreSQL documentation (versions 14, 15, and 16).
 
 > [!IMPORTANT]
-> **Readiness review is in progress.** [CI at commit `b84c649`](https://github.com/Pranav2119/EvidenceFlow/actions/runs/45217948535) passed 281 tests and the configured metric gates, and captured the first uncached development baseline. This verifies those checks, not production readiness or factual answer quality. The [development-label audit](docs/experiments.md#development-label-audit-v11-2026-11-25) corrects two unsupported labels separately from application changes. Remaining correctness repairs and Gemini-enabled evaluation are still open; see the [review roadmap](docs/ROADMAP.md).
+> **Readiness review is in progress.** [CI at commit `613f1cc`](https://github.com/Pranav2119/EvidenceFlow/actions/runs/45863511959) passed **369 tests** and the configured metric gates, and recorded the latest uncached v1.1 development capture (`40/40` decision agreement, `24/24` expected-value presence, `16/16` expected refusals across 40 questions / 120 timed observations with Gemini, memory, cache, and checkpointing disabled). This verifies those checks, not production readiness, semantic entailment, or Gemini synthesis quality. Currently **10 of 22 actionable finding groups are closed and 12 remain open or partially resolved**; Gemini-enabled evaluation and the frozen 20-question test split remain pending. See the [review roadmap](docs/ROADMAP.md) and [experiment ledger](docs/experiments.md#verifier-value-and-trailing-citation-repair-2026-11-26).
 
 The baseline path combines:
 1. **Rule-Based Guardrails & Abstention Routing**: Checks inputs and retrieved evidence, with refusal paths for detected unsafe or unsupported requests.
@@ -318,6 +318,15 @@ Its 90.0% decision accuracy is not a factual-correctness score. Applying v1.1 la
 to those unchanged outputs gives 95.0% decision agreement, entirely from the two
 label corrections, not better answers. The original JSON is preserved unchanged;
 see the [audit and label-only comparison](docs/experiments.md#development-label-audit-v11-2026-11-25).
+
+The latest verified v1.1 uncached development capture is `dev-baseline-45863511959-1`
+at commit `613f1cc` ([CI run 45863511959](https://github.com/Pranav2119/EvidenceFlow/actions/runs/45863511959)):
+**369 tests** passed, with **40/40** decision agreement, **24/24** expected-value
+presence, **16/16** expected refusals, and **38.1 ms median / 82.4 ms P95** latency
+on that hosted runner. Ten of 22 actionable review finding groups are closed and 12
+remain open or partially resolved; Gemini-enabled evaluation and the frozen
+20-question test split remain pending
+([experiments.md](docs/experiments.md#verifier-value-and-trailing-citation-repair-2026-11-26)).
 
 ### 3. Run the 40-Question Guardrail Benchmark Exam
 Evaluates the entire pipeline against legitimate questions, prompt injections, fake technical features, and out-of-domain queries:

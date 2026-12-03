@@ -25,6 +25,9 @@ Per our learning agreement, **every section includes an easy plain-English expla
 
 > **Cardinal Rule**: Never invent metrics. Keep bracketed placeholders `[MEASURED: ...]` until we execute the benchmark on the held-out test split at the end of Tier 1 and Tier 2.
 
+> [!IMPORTANT]
+> **Readiness-Review Alignment Notice:** The `[MEASURED: ...]` placeholders, `0.00% false-hit rate`, non-inferiority claim, and `>= 95% groundedness` CI gate in the templates below are **pre-review Stage 7 targets**, not currently certified resume claims. Per [ROADMAP.md](../ROADMAP.md#L78-L80) and [experiments.md](../experiments.md#L5), historical ablation/non-inferiority entries carry a validity notice, **10 of 22 actionable finding groups are closed and 12 remain open or partially resolved**, and the separately controlled Gemini-ON baseline plus frozen 20-question test split remain pending. Until those are completed, frame the project as an evaluation-driven AI systems prototype under readiness review and cite only the verified `613f1cc` figures ([CI run 45863511959](https://github.com/Pranav2119/EvidenceFlow/actions/runs/45863511959): **369 CI tests**, **40/40 decision agreement**, **24/24 expected-value presence**, **16/16 expected refusals** on the v1.1 uncached offline development set).
+
 ---
 
 ### Bullet 1: Version-Aware Agentic RAG & LangGraph Architecture

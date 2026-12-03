@@ -319,6 +319,12 @@ def l2_judge_node(
     score = float(verdict_data["score"])
     reasoning = verdict_data["reasoning"]
     revised = verdict_data.get("revised_answer")
+    revised_text = str(revised).strip() if revised is not None else ""
+
+    if verdict == "REVISED" and not revised_text:
+        verdict = "REJECTED"
+        score = min(score, 0.2)
+        reasoning = f"{reasoning} (REVISED verdict omitted revised_answer; failing closed.)".strip()
 
     l2_passed = verdict in {"AFFIRMED", "REVISED"}
 
@@ -345,7 +351,7 @@ def l2_judge_node(
         updates["is_abstained"] = True
         updates["abstention_code"] = "L2_REJECTED"
         updates["abstention_reason"] = f"Independent L2 Judge Rejected Answer: {reasoning}"
-    elif verdict == "REVISED" and revised:
-        updates["draft_answer"] = revised
+    elif verdict == "REVISED":
+        updates["draft_answer"] = revised_text
 
     return updates

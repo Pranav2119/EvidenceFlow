@@ -340,3 +340,62 @@ def test_hit_count_increments_on_l3_l4_l5(cache_mgr):
     hit5 = cache_mgr.get_claim("shared_buffers", "default", "16")
     assert hit5 is not None
     assert hit5.hit_count == 2
+
+
+def test_semantic_cache_rejects_parameter_number_and_version_subset_collisions(cache_mgr):
+    """L2 semantic cache must reject different parameter names, numeric tokens, or version subsets."""
+    vec = [1.0, 0.0, 0.0]
+    cache_mgr.set_semantic(
+        query="What is the default of vacuum_cost_limit in Postgres 16?",
+        query_embedding=vec,
+        answer="vacuum_cost_limit defaults to 200.",
+        citations=[],
+        target_versions=["14", "16"],
+    )
+
+    # 1. Single-version subset ["16"] must not hit cross-version ["14", "16"] entry
+    assert (
+        cache_mgr.lookup(
+            query="What is the default of vacuum_cost_limit in Postgres 16?",
+            target_versions=["16"],
+            query_embedding=vec,
+        ).hit
+        is False
+    )
+
+    # 2. Different parameter name with identical embedding must miss
+    cache_mgr.set_semantic(
+        query="What is the default of vacuum_cost_limit in Postgres 16?",
+        query_embedding=vec,
+        answer="vacuum_cost_limit defaults to 200.",
+        citations=[],
+        target_versions="16",
+    )
+    assert (
+        cache_mgr.lookup(
+            query="What is the default of autovacuum_vacuum_cost_limit in Postgres 16?",
+            target_versions="16",
+            query_embedding=vec,
+        ).hit
+        is False
+    )
+
+    # 3. Different numeric/unit token with identical embedding must miss
+    assert (
+        cache_mgr.lookup(
+            query="What is the default of vacuum_cost_limit in Postgres 15?",
+            target_versions="16",
+            query_embedding=vec,
+        ).hit
+        is False
+    )
+
+    # 4. Safe paraphrase with matching parameter, numbers, and version scope hits L2
+    hit_res = cache_mgr.lookup(
+        query="Tell me the default value for vacuum_cost_limit in Postgres 16.",
+        target_versions="16",
+        query_embedding=vec,
+    )
+    assert hit_res.hit is True
+    assert hit_res.layer.value == "L2_SEMANTIC"
+

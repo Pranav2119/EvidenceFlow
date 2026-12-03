@@ -242,3 +242,46 @@ def test_ablation_cli_reports_inconclusive_without_success_exit(
     assert saved["dataset_version"] == "synthetic-v1"
     assert len(saved["dataset_sha256"]) == 64
     assert saved["dataset_sha256"] in report.read_text(encoding="utf-8")
+
+
+def test_ablation_runner_scores_hash_backed_cache_hit_citations(monkeypatch):
+    """Cache hits with empty retrieved_passages must still score precision using hash-backed citations."""
+    from evidenceflow.eval.ablation_runner import AblationCondition, run_condition_evaluation
+    from evidenceflow.state import Citation, EvidenceFlowState
+
+    cached_state = EvidenceFlowState(
+        query="What is the default of shared_buffers in Postgres 16?",
+        cache_hit=True,
+        l1_passed=True,
+        is_abstained=False,
+        retrieved_passages=[],
+        draft_answer="shared_buffers defaults to 128MB [^pg16-sb].",
+        citations=[
+            Citation(
+                chunk_id="pg16-sb",
+                doc_name="pg16",
+                section="Resource",
+                quote="128MB",
+                chunk_hash="abc123",
+                is_verified=True,
+            )
+        ],
+    )
+
+    monkeypatch.setattr("evidenceflow.eval.ablation_runner.run_pipeline", lambda **kwargs: cached_state)
+
+    res = run_condition_evaluation(
+        condition=AblationCondition(
+            name="Cached",
+            description="Cached condition",
+            enable_memory=False,
+            enable_cache=True,
+        ),
+        benchmark_questions=[{"query": cached_state.query, "version": "16", "should_abstain": False, "expected_value": "128MB"}],
+        repeats=1,
+        delay_seconds=0.0,
+    )
+    assert res["cache_hits"] == 1
+    assert res["mean_citation_precision"] == 1.0
+    assert res["mean_citation_recall"] == 1.0
+

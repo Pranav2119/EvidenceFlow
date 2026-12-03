@@ -167,6 +167,14 @@ def run_condition_evaluation(
                 if (p.get("chunk_id") or p.get("id"))
             }
             cits = state.citations or []
+            # On a cache hit, retriever is bypassed so retrieved_passages is empty;
+            # use hash-backed cached citations as the verified reference set.
+            if is_hit and not retrieved_ids:
+                for c in cits:
+                    cid = c.chunk_id if hasattr(c, "chunk_id") else c.get("chunk_id")
+                    c_hash = c.chunk_hash if hasattr(c, "chunk_hash") else c.get("chunk_hash")
+                    if cid and isinstance(c_hash, str) and c_hash.strip():
+                        retrieved_ids.add(cid)
             p_prec = calculate_citation_precision(cits, retrieved_ids)
             p_rec = calculate_citation_recall(state.draft_answer, cits)
             precisions.append(p_prec)
