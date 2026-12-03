@@ -208,3 +208,45 @@ def test_neo4j_claim_and_passage_relationship_wiring():
     # 2. Invalid relation type raises ValueError
     with pytest.raises(ValueError):
         record_passage_relationship(p_newer, p_older, rel_type="INVALID_REL")
+
+
+def test_contradiction_analyst_logs_token_usage(monkeypatch):
+    """Contradiction Analyst must log prompt_tokens, candidate_tokens, and total_tokens from Gemini responses."""
+    from unittest.mock import MagicMock, patch
+    from types import SimpleNamespace
+    from evidenceflow.graph.nodes.contradiction import contradiction_analyst_node
+
+    mock_usage = MagicMock()
+    mock_usage.prompt_token_count = 210
+    mock_usage.candidates_token_count = 35
+    mock_usage.total_token_count = 245
+
+    mock_resp = MagicMock()
+    mock_resp.text = '{"relationship_type": "NO_CONTRADICTION", "reason": "Consistent"}'
+    mock_resp.usage_metadata = mock_usage
+
+    mock_client = MagicMock()
+    mock_client.models.generate_content.return_value = mock_resp
+
+    monkeypatch.setattr(
+        "evidenceflow.graph.nodes.contradiction.get_settings",
+        lambda: SimpleNamespace(GEMINI_API_KEY="AIzaSyFakeKeyForUnitTest123456", GEMINI_MODEL="gemini-2.5-flash"),
+    )
+
+    state = EvidenceFlowState(
+        query="Compare wal_level in 14 and 16",
+        target_version="16",
+        retrieved_passages=[
+            {"chunk_id": "pg14-wal", "version": "14", "content": "Default is replica."},
+            {"chunk_id": "pg16-wal", "version": "16", "content": "Default is replica."},
+        ],
+    )
+
+    with patch("google.genai.Client", return_value=mock_client):
+        updates = contradiction_analyst_node(state)
+
+    last_audit = updates["audit_trail"][-1]
+    assert last_audit["prompt_tokens"] == 210
+    assert last_audit["candidate_tokens"] == 35
+    assert last_audit["total_tokens"] == 245
+

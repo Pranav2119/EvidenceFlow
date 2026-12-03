@@ -48,6 +48,7 @@ class BM25Index:
         self.chunks_by_version: Dict[str, List[Dict[str, Any]]] = {"14": [], "15": [], "16": []}
         self.models: Dict[str, BM25Okapi] = {}
         self.setting_names: Set[str] = set()
+        self.vocab_by_version: Dict[str, Set[str]] = {"14": set(), "15": set(), "16": set()}
         self._load_corpus(chunks_path)
         self._build_indices()
 
@@ -78,10 +79,17 @@ class BM25Index:
                 v = str(item.get("version"))
                 cid = item.get("id", item.get("chunk_id", ""))
                 if v in self.chunks_by_version:
+                    doc_name = item.get("doc_name", "")
+                    doc_type = (
+                        "release_notes"
+                        if str(doc_name).startswith("release-") or "-release-" in str(cid)
+                        else "configuration"
+                    )
                     chunk_dict = {
                         "chunk_id": cid,
                         "version": v,
-                        "doc_name": item.get("doc_name", ""),
+                        "doc_name": doc_name,
+                        "doc_type": doc_type,
                         "section": item.get("section", ""),
                         "title": item.get("title", ""),
                         "content": item.get("content", ""),
@@ -96,7 +104,7 @@ class BM25Index:
                         self.setting_names.add(suffix)
 
     def _build_indices(self):
-        """Constructs BM25Okapi index for each version partition."""
+        """Constructs BM25Okapi index and per-version token vocabulary for each version partition."""
         for v, chunks in self.chunks_by_version.items():
             if not chunks:
                 continue
@@ -104,7 +112,26 @@ class BM25Index:
                 tokenize_text(f"{c['title']} {c['chunk_id']} {c['content']}")
                 for c in chunks
             ]
+            vocab = self.vocab_by_version.setdefault(v, set())
+            for doc_tokens in corpus:
+                for tok in doc_tokens:
+                    vocab.add(tok)
+                    vocab.add(re.sub(r"[-_]", "", tok))
             self.models[v] = BM25Okapi(corpus)
+
+    def has_corpus_vocabulary(self, version: Optional[str] = None) -> bool:
+        """Returns True when a non-empty corpus vocabulary is loaded for the requested version."""
+        v = str(version) if version else "16"
+        return bool(self.vocab_by_version.get(v))
+
+    def is_term_in_corpus(self, term: str, version: Optional[str] = None) -> bool:
+        """Checks whether a term or its hyphen/underscore-normalized form exists in version vocabulary."""
+        v = str(version) if version else "16"
+        vocab = self.vocab_by_version.get(v)
+        if not vocab:
+            return True
+        lowered = term.lower()
+        return lowered in vocab or re.sub(r"[-_]", "", lowered) in vocab
 
     def search(
         self,

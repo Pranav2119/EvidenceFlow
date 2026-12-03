@@ -17,6 +17,7 @@ COMMON_QUERY_STOPWORDS = {
     "show", "tell", "about", "describe", "find", "list", "between", "this", "that",
     "the", "and", "for", "are", "can", "should", "would", "could", "into", "also",
     "same", "change", "changed", "different", "differ", "did", "still", "was", "is", "whether",
+    "please", "currently", "actually", "recommended", "exact",
 }
 
 
@@ -81,7 +82,32 @@ def compute_reciprocal_rank_fusion(
     return fused_passages
 
 
-def check_parameter_in_other_versions(param: str, client, current_version: str) -> Optional[str]:
+def is_release_notes_query(query: str) -> bool:
+    """Returns True when the user explicitly asks about release notes, removals, or deprecations."""
+    return bool(
+        re.search(
+            r"\b(?:release\s+notes?|what\s+changed|removed|deprecated|changelog|added\s+in|introduced\s+in)\b",
+            query,
+            re.IGNORECASE,
+        )
+    )
+
+
+def is_release_note_passage(passage: Dict[str, Any]) -> bool:
+    """Identifies release-note passages from metadata or chunk_id naming."""
+    if str(passage.get("doc_type") or "") == "release_notes":
+        return True
+    doc_name = str(passage.get("doc_name") or "").lower()
+    chunk_id = str(passage.get("chunk_id") or "").lower()
+    return doc_name.startswith("release-") or "-release-" in chunk_id
+
+
+def check_parameter_in_other_versions(
+    param: str,
+    client,
+    current_version: str,
+    exclude_release_notes: bool = True,
+) -> Optional[str]:
     """
     Version-aware check: Verifies if a parameter missing in current_version exists
     in other indexed PostgreSQL versions (e.g. 15 or 16).
@@ -89,12 +115,50 @@ def check_parameter_in_other_versions(param: str, client, current_version: str) 
     for v in ["16", "15", "14"]:
         if v == current_version:
             continue
-        hits = client.search(query=param, version=v, limit=2)
+        hits = client.search(query=param, version=v, limit=3)
         norm_param = normalize_token(param)
         for h in hits:
+            if exclude_release_notes and is_release_note_passage(h):
+                continue
             if norm_param in normalize_token(h.get("title", "")) or norm_param in normalize_token(h.get("chunk_id", "")):
                 return v
     return None
+
+
+def _maybe_version_missing_result(
+    target_param: Optional[str],
+    client,
+    target_version: str,
+    exclude_release_notes: bool,
+    existing_audit: List[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    """Checks other indexed versions for a missing parameter and builds a VERSION_MISSING response."""
+    if not target_param:
+        return None
+    alt_version = check_parameter_in_other_versions(
+        target_param, client, target_version, exclude_release_notes=exclude_release_notes
+    )
+    if not alt_version:
+        return None
+    version_reason = (
+        f"Version Scope: The parameter '{target_param}' is present in PostgreSQL {alt_version} "
+        f"documentation, but does not exist in PostgreSQL {target_version}."
+    )
+    return {
+        "retrieved_passages": [],
+        "is_abstained": True,
+        "abstention_code": "VERSION_MISSING",
+        "abstention_reason": version_reason,
+        "audit_trail": existing_audit + [{
+            "node": "retriever",
+            "action": "abstained_version_missing",
+            "code": "VERSION_MISSING",
+            "param": target_param,
+            "target_version": target_version,
+            "alt_version": alt_version,
+            "reason": version_reason,
+        }],
+    }
 
 
 def retriever_node(state: EvidenceFlowState, limit: Optional[int] = None) -> Dict[str, Any]:
@@ -118,6 +182,11 @@ def retriever_node(state: EvidenceFlowState, limit: Optional[int] = None) -> Dic
     plan = list(state.plan) if state.plan else [query]
     existing_audit = list(state.audit_trail)
 
+    # Expand retrieval window for descriptive/paraphrased queries without an explicit parameter name (h10)
+    has_explicit_param = bool(re.search(r"\b[a-z][a-z0-9]*_[a-z0-9_]+\b", query.lower()))
+    search_limit = retrieval_limit if (limit is not None or has_explicit_param) else max(retrieval_limit, 8)
+    allow_release_notes = is_release_notes_query(query)
+
     client = get_evidence_qdrant_client()
     bm25_idx = get_bm25_index()
 
@@ -127,8 +196,12 @@ def retriever_node(state: EvidenceFlowState, limit: Optional[int] = None) -> Dic
     dense_passages: List[Dict[str, Any]] = []
 
     for subquery in plan:
-        dense_results = client.search(query=subquery, version=target_version, limit=retrieval_limit)
-        bm25_results = bm25_idx.search(query=subquery, version=target_version, limit=retrieval_limit)
+        dense_results = client.search(query=subquery, version=target_version, limit=search_limit)
+        bm25_results = bm25_idx.search(query=subquery, version=target_version, limit=search_limit)
+
+        if not allow_release_notes:
+            dense_results = [p for p in dense_results if not is_release_note_passage(p)]
+            bm25_results = [p for p in bm25_results if not is_release_note_passage(p)]
 
         if dense_results:
             query_results.append(dense_results)
@@ -150,6 +223,9 @@ def retriever_node(state: EvidenceFlowState, limit: Optional[int] = None) -> Dic
         for subquery in plan:
             prior_dense = client.search(query=subquery, version=prior_version, limit=2)
             prior_bm25 = bm25_idx.search(query=subquery, version=prior_version, limit=2)
+            if not allow_release_notes:
+                prior_dense = [p for p in prior_dense if not is_release_note_passage(p)]
+                prior_bm25 = [p for p in prior_bm25 if not is_release_note_passage(p)]
             if prior_dense:
                 query_results.append(prior_dense)
                 all_raw_passages.extend(prior_dense)
@@ -157,8 +233,18 @@ def retriever_node(state: EvidenceFlowState, limit: Optional[int] = None) -> Dic
                 query_results.append(prior_bm25)
                 all_raw_passages.extend(prior_bm25)
 
-    # Guardrail Check 1: Empty retrieval results
+    # Guardrail Check 1: Empty retrieval results (check other versions before MISSING_KEYWORD for h14)
     if not all_raw_passages:
+        param_match = re.search(r"\b[a-z][a-z0-9]*_[a-z0-9_]+\b", query.lower())
+        version_missing = _maybe_version_missing_result(
+            param_match.group(0) if param_match else None,
+            client,
+            target_version,
+            exclude_release_notes=not allow_release_notes,
+            existing_audit=existing_audit,
+        )
+        if version_missing is not None:
+            return version_missing
         fail_reason = f"No documentation passages found for PostgreSQL {target_version}."
         audit_entry = {
             "node": "retriever",
@@ -177,6 +263,17 @@ def retriever_node(state: EvidenceFlowState, limit: Optional[int] = None) -> Dic
     # Guardrail Check 2: Raw vector similarity threshold (dense cosine score, NOT RRF)
     max_dense_score = max((p.get("score", 0.0) for p in dense_passages), default=0.0)
     if max_dense_score < threshold:
+        if not dense_passages:
+            param_match = re.search(r"\b[a-z][a-z0-9]*_[a-z0-9_]+\b", query.lower())
+            version_missing = _maybe_version_missing_result(
+                param_match.group(0) if param_match else None,
+                client,
+                target_version,
+                exclude_release_notes=not allow_release_notes,
+                existing_audit=existing_audit,
+            )
+            if version_missing is not None:
+                return version_missing
         fail_reason = (
             f"Retrieval Guardrail: Highest document similarity score ({max_dense_score:.4f}) is below "
             f"the required confidence threshold ({threshold:.2f})."
@@ -211,36 +308,29 @@ def retriever_node(state: EvidenceFlowState, limit: Optional[int] = None) -> Dic
         if norm_t not in combined_normalized_text:
             unmatched_terms.append(term)
 
-    # If all terms or critical compound terms are missing, check if it exists in other versions
-    if len(unmatched_terms) == len(distinctive_terms) or any("_" in t for t in unmatched_terms):
+    # If all terms, critical compound terms, or corpus-unknown modifiers are missing (h19)
+    out_of_corpus_terms = [
+        t for t in unmatched_terms
+        if hasattr(bm25_idx, "has_corpus_vocabulary")
+        and bm25_idx.has_corpus_vocabulary(target_version)
+        and not bm25_idx.is_term_in_corpus(t, target_version)
+    ]
+    if len(unmatched_terms) == len(distinctive_terms) or any("_" in t for t in unmatched_terms) or out_of_corpus_terms:
         # Extract snake_case parameter name if present (requires underscore to avoid matching generic verbs)
         param_match = re.search(r"\b[a-z][a-z0-9]*_[a-z0-9_]+\b", query.lower())
         target_param = param_match.group(0) if param_match else None
 
-        # Version-aware check: check if it exists in another version
-        if target_param:
-            alt_version = check_parameter_in_other_versions(target_param, client, target_version)
-            if alt_version:
-                version_reason = (
-                    f"Version Scope: The parameter '{target_param}' is present in PostgreSQL {alt_version} "
-                    f"documentation, but does not exist in PostgreSQL {target_version}."
-                )
-                audit_entry = {
-                    "node": "retriever",
-                    "action": "abstained_version_missing",
-                    "code": "VERSION_MISSING",
-                    "param": target_param,
-                    "target_version": target_version,
-                    "alt_version": alt_version,
-                    "reason": version_reason,
-                }
-                return {
-                    "retrieved_passages": [],
-                    "is_abstained": True,
-                    "abstention_code": "VERSION_MISSING",
-                    "abstention_reason": version_reason,
-                    "audit_trail": existing_audit + [audit_entry],
-                }
+        # Version-aware check: only inspect other versions when the target parameter itself is unmatched
+        if target_param and target_param in unmatched_terms:
+            version_missing = _maybe_version_missing_result(
+                target_param,
+                client,
+                target_version,
+                exclude_release_notes=not allow_release_notes,
+                existing_audit=existing_audit,
+            )
+            if version_missing is not None:
+                return version_missing
 
         # Check for did-you-mean suggestions using difflib against indexed setting names
         suggestions = []
@@ -277,7 +367,7 @@ def retriever_node(state: EvidenceFlowState, limit: Optional[int] = None) -> Dic
     exact_targets = [p for p in param_matches if "_" in p]
 
     # Fuse rankings across sub-queries using RRF with exact title boosting
-    effective_limit = (retrieval_limit + 2) if is_comparative else retrieval_limit
+    effective_limit = (search_limit + 2) if is_comparative else search_limit
     top_passages = compute_reciprocal_rank_fusion(
         query_results,
         exact_targets=exact_targets,

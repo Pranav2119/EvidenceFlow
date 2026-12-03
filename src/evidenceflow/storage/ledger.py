@@ -6,6 +6,7 @@ and deterministic verification verdicts into PostgreSQL.
 
 import json
 import logging
+import os
 import uuid
 from typing import Any, Dict, List, Optional
 import psycopg
@@ -48,7 +49,8 @@ def get_connection_pool(use_app_role: bool = True, dbname: Optional[str] = None)
                 kwargs={"autocommit": True, "row_factory": dict_row},
             )
         except Exception as e:
-            if use_app_role:
+            env = (os.getenv("APP_ENV") or os.getenv("ENV") or "").strip().lower()
+            if use_app_role and env != "production":
                 logger.warning("Failed to connect using limited app role (%s), falling back to owner role.", e)
                 conn_str = get_postgres_connection_string(use_app_role=False, dbname=dbname)
                 _pool_instance = ConnectionPool(
@@ -169,7 +171,7 @@ def record_turn(
 def record_step(
     turn_id: str,
     thread_id: str,
-    step_number: int,
+    step_number: Optional[int],
     node: str,
     action: str,
     status: str,
@@ -178,9 +180,12 @@ def record_step(
     abstention_code: Optional[str] = None,
     tokens: Optional[Dict[str, Any]] = None,
     details: Optional[Dict[str, Any]] = None,
+    min_step_number: int = 1,
 ) -> str:
     """
     Inserts an immutable record into step_ledger.
+    When step_number is None, atomically allocates the next monotonic thread-wide step_number
+    under a PostgreSQL transaction-scoped advisory lock on thread_id.
     """
     pool = get_connection_pool()
     clean_tokens = sanitize_payload(tokens or {})
@@ -188,31 +193,43 @@ def record_step(
 
     step_id = str(uuid.uuid4())
     with pool.connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO step_ledger (
-                    step_id, turn_id, thread_id, step_number, node,
-                    action, status, abstention_code, decided_by,
-                    latency_ms, tokens, details
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                RETURNING step_id;
-                """,
-                (
-                    step_id,
-                    turn_id,
-                    thread_id,
-                    step_number,
-                    node,
-                    action,
-                    status,
-                    abstention_code,
-                    decided_by,
-                    latency_ms,
-                    json.dumps(clean_tokens),
-                    json.dumps(clean_details),
-                ),
-            )
+        with conn.transaction():
+            with conn.cursor() as cur:
+                resolved_step = step_number
+                if resolved_step is None:
+                    cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s));", (thread_id,))
+                    cur.execute(
+                        "SELECT COALESCE(MAX(step_number), 0) + 1 AS next_step FROM step_ledger WHERE thread_id = %s;",
+                        (thread_id,),
+                    )
+                    row = cur.fetchone()
+                    db_next = int(row["next_step"]) if isinstance(row, dict) else int(row[0])
+                    resolved_step = max(int(min_step_number), db_next)
+
+                cur.execute(
+                    """
+                    INSERT INTO step_ledger (
+                        step_id, turn_id, thread_id, step_number, node,
+                        action, status, abstention_code, decided_by,
+                        latency_ms, tokens, details
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    RETURNING step_id;
+                    """,
+                    (
+                        step_id,
+                        turn_id,
+                        thread_id,
+                        resolved_step,
+                        node,
+                        action,
+                        status,
+                        abstention_code,
+                        decided_by,
+                        latency_ms,
+                        json.dumps(clean_tokens),
+                        json.dumps(clean_details),
+                    ),
+                )
     return step_id
 
 
