@@ -98,16 +98,10 @@ def _log_audit_step(
         if error:
             step_details["error"] = error
 
-        step_num = 1
-        try:
-            step_num = get_next_step_number(thread_id)
-        except Exception:
-            pass
-
         record_step(
             turn_id=str(uuid.uuid4()),
             thread_id=thread_id,
-            step_number=step_num,
+            step_number=None,
             node="memory_cache_mcp",
             action=operation,
             status=status,

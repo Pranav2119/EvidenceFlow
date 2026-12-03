@@ -60,3 +60,25 @@ class EvidenceFlowState(BaseModel):
 
     # --- Audit Trail ---
     audit_trail: List[Dict[str, Any]] = Field(default_factory=list, description="Immutable step ledger recording node transitions and metrics")
+
+
+def extract_gemini_token_usage(response: Any) -> Dict[str, int]:
+    """Safely extracts integer Gemini token counts from response.usage_metadata."""
+    meta = getattr(response, "usage_metadata", None)
+    if meta is None:
+        return {}
+    raw = {
+        "prompt_tokens": getattr(meta, "prompt_token_count", None),
+        "candidate_tokens": getattr(meta, "candidates_token_count", None),
+        "total_tokens": getattr(meta, "total_token_count", None),
+    }
+    parsed: Dict[str, int] = {}
+    for key, val in raw.items():
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            parsed[key] = int(val)
+    if not parsed:
+        return {}
+    parsed.setdefault("prompt_tokens", 0)
+    parsed.setdefault("candidate_tokens", 0)
+    parsed.setdefault("total_tokens", parsed["prompt_tokens"] + parsed["candidate_tokens"])
+    return parsed

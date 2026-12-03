@@ -58,10 +58,18 @@ class EvidenceQdrantClient:
 
         results = []
         for point in response.points:
+            cid = point.payload.get("chunk_id", str(point.id))
+            doc_name = point.payload.get("doc_name", "")
+            doc_type = point.payload.get("doc_type") or (
+                "release_notes"
+                if str(doc_name).startswith("release-") or "-release-" in str(cid)
+                else "configuration"
+            )
             results.append({
-                "chunk_id": point.payload.get("chunk_id", str(point.id)),
+                "chunk_id": cid,
                 "version": point.payload.get("version", ""),
-                "doc_name": point.payload.get("doc_name", ""),
+                "doc_name": doc_name,
+                "doc_type": doc_type,
                 "section": point.payload.get("section", ""),
                 "title": point.payload.get("title", ""),
                 "content": point.payload.get("content", ""),

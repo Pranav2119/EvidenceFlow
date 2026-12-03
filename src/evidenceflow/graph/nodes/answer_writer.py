@@ -11,7 +11,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 import httpx
 from evidenceflow.config import get_settings
-from evidenceflow.state import EvidenceFlowState, Citation
+from evidenceflow.state import EvidenceFlowState, Citation, extract_gemini_token_usage
 
 logger = logging.getLogger(__name__)
 
@@ -414,12 +414,7 @@ def answer_writer_node(state: EvidenceFlowState) -> Dict[str, Any]:
                 synthesis_mode = "llm"
 
                 # D3-13: Capture token metrics for ablation & benchmarking
-                if hasattr(response, "usage_metadata") and response.usage_metadata:
-                    token_usage = {
-                        "prompt_tokens": getattr(response.usage_metadata, "prompt_token_count", 0),
-                        "candidate_tokens": getattr(response.usage_metadata, "candidates_token_count", 0),
-                        "total_tokens": getattr(response.usage_metadata, "total_token_count", 0),
-                    }
+                token_usage = extract_gemini_token_usage(response)
             else:
                 draft_answer, fallback_code = deterministic_fallback_answer(query, target_version, passages, contradiction_details=contradiction_details)
                 synthesis_mode = "fallback"

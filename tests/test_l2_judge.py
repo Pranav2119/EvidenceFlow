@@ -473,3 +473,41 @@ def test_workflow_reverifies_judge_revised_answer(revised_answer, expect_abstain
     verifier_steps = [entry for entry in final_state["audit_trail"] if entry.get("node") == "verifier"]
     assert len(verifier_steps) == 2
 
+
+def test_l2_judge_logs_token_usage_to_audit_trail():
+    """L2 Judge must log prompt_tokens, candidate_tokens, and total_tokens when usage_metadata is returned."""
+    state = EvidenceFlowState(
+        query="Compare vacuum_cost_page_dirty in Postgres 14 vs 16",
+        target_version="16",
+        prior_version="14",
+        contradiction_detected=True,
+        retrieved_passages=[
+            {"chunk_id": "pg14-dirty", "content": "vacuum_cost_page_dirty is 20", "score": 0.8},
+            {"chunk_id": "pg16-dirty", "content": "vacuum_cost_page_dirty is 0", "score": 0.8},
+        ],
+        draft_answer="In PG14 it is 20 [^pg14-dirty].",
+        citations=[Citation(chunk_id="pg14-dirty", doc_name="pg14", section="Resource", quote="20", is_verified=True)],
+        l1_passed=True,
+    )
+
+    mock_usage = MagicMock()
+    mock_usage.prompt_token_count = 310
+    mock_usage.candidates_token_count = 45
+    mock_usage.total_token_count = 355
+
+    mock_llm_response = MagicMock()
+    mock_llm_response.text = '{"verdict": "AFFIRMED", "score": 0.96, "reasoning": "Supported."}'
+    mock_llm_response.usage_metadata = mock_usage
+
+    mock_client = MagicMock()
+    mock_client.models.generate_content.return_value = mock_llm_response
+
+    with patch("evidenceflow.graph.nodes.judge.get_gemini_judge_client", return_value=mock_client):
+        updates = l2_judge_node(state)
+
+    last_audit = updates["audit_trail"][-1]
+    assert last_audit["prompt_tokens"] == 310
+    assert last_audit["candidate_tokens"] == 45
+    assert last_audit["total_tokens"] == 355
+
+

@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
 from evidenceflow.config import get_settings
-from evidenceflow.state import EvidenceFlowState
+from evidenceflow.state import EvidenceFlowState, extract_gemini_token_usage
 from evidenceflow.graph.nodes.verifier import (
     extract_claimed_values,
     get_equivalent_quantities,
@@ -270,6 +270,7 @@ def l2_judge_node(
     contradiction_details = state.contradiction_details
 
     verdict_data: Optional[Dict[str, Any]] = None
+    token_usage: Dict[str, int] = {}
 
     if client:
         try:
@@ -287,6 +288,7 @@ def l2_judge_node(
                 model=model_name,
                 contents=prompt,
             )
+            token_usage = extract_gemini_token_usage(resp)
             raw_text = resp.text.strip() if resp and resp.text else ""
             cleaned = re.sub(r"^```(?:json)?\s*", "", raw_text, flags=re.MULTILINE)
             cleaned = re.sub(r"\s*```$", "", cleaned, flags=re.MULTILINE).strip()
@@ -336,6 +338,7 @@ def l2_judge_node(
         "l2_verdict": verdict,
         "l2_score": score,
         "l2_reasoning": reasoning,
+        **token_usage,
     }
 
     updates: Dict[str, Any] = {

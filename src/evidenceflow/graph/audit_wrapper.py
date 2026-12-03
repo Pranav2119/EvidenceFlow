@@ -32,10 +32,8 @@ def audit_node_wrapper(
         if not turn_id:
             turn_id = str(uuid.uuid4())
 
-        # Resolve strictly monotonic thread-wide step number
+        # Minimum monotonic step floor from in-flight graph state; exact DB step is allocated atomically in record_step
         state_steps = len(getattr(state, "audit_trail", [])) + 1
-        db_steps = get_next_step_number(thread_id)
-        step_number = max(state_steps, db_steps)
 
         # Execute the underlying node function
         try:
@@ -46,13 +44,14 @@ def audit_node_wrapper(
                 record_step(
                     turn_id=turn_id,
                     thread_id=thread_id,
-                    step_number=step_number,
+                    step_number=None,
                     node=node_name,
                     action="exception",
                     status="error",
                     decided_by="rule",
                     latency_ms=latency_ms,
                     details={"error": str(e)},
+                    min_step_number=state_steps,
                 )
             except Exception as db_err:
                 logger.error("Failed to write error step to ledger: %s", db_err)
@@ -116,7 +115,7 @@ def audit_node_wrapper(
             record_step(
                 turn_id=turn_id,
                 thread_id=thread_id,
-                step_number=step_number,
+                step_number=None,
                 node=node_name,
                 action=action,
                 status=status,
@@ -125,6 +124,7 @@ def audit_node_wrapper(
                 abstention_code=abstention_code,
                 tokens=tokens,
                 details=details,
+                min_step_number=state_steps,
             )
         except Exception as db_err:
             logger.error("Failed to record step to step_ledger: %s", db_err)

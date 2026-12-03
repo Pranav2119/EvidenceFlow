@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from evidenceflow.config import get_settings
 from evidenceflow.memory.graph_client import record_passage_relationship
-from evidenceflow.state import EvidenceFlowState
+from evidenceflow.state import EvidenceFlowState, extract_gemini_token_usage
 
 logger = logging.getLogger(__name__)
 
@@ -210,6 +210,9 @@ def analyze_with_llm(
             data["contradiction_detected"] = True
         elif data.get("relationship_type") == "NO_CONTRADICTION":
             data["contradiction_detected"] = False
+        token_usage = extract_gemini_token_usage(resp)
+        if token_usage:
+            data["_token_usage"] = token_usage
         return data
     except Exception as e:
         logger.warning("LLM contradiction analysis failed (%s), using deterministic fallback.", e)
@@ -245,6 +248,7 @@ def contradiction_analyst_node(state: EvidenceFlowState) -> Dict[str, Any]:
     details = None
     contradiction_detected = False
     rel_type = "NO_CONTRADICTION"
+    token_usage: Dict[str, int] = {}
 
     settings = get_settings()
     api_key = getattr(settings, "GEMINI_API_KEY", None)
@@ -254,6 +258,7 @@ def contradiction_analyst_node(state: EvidenceFlowState) -> Dict[str, Any]:
         if api_key and len(api_key) > 15 and "placeholder" not in api_key.lower():
             llm_result = analyze_with_llm(query, passages, api_key)
             if llm_result:
+                token_usage = llm_result.pop("_token_usage", {}) or {}
                 rel_type = llm_result.get("relationship_type", "NO_CONTRADICTION")
                 contradiction_detected = rel_type in {"SUPERSEDES", "CONTRADICTS"} or bool(llm_result.get("contradiction_detected", False))
                 details = llm_result
@@ -293,6 +298,7 @@ def contradiction_analyst_node(state: EvidenceFlowState) -> Dict[str, Any]:
         "relationship_type": rel_type,
         "latency_ms": elapsed_ms,
         "details": details,
+        **token_usage,
     }
 
     return {

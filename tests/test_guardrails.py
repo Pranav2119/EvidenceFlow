@@ -541,3 +541,131 @@ def test_input_guardrail_catches_d30_and_d40_early():
     assert is_safe is True
     assert code is None
 
+
+def test_retriever_h19_corpus_vocabulary_guard_and_h10_adaptive_limit():
+    """Verify h19 rejects fake modifiers near real settings and h10 expands limit for descriptive queries."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, patch
+    from evidenceflow.graph.nodes.retriever import retriever_node
+
+    fake_bm25 = MagicMock()
+    fake_bm25.search.return_value = []
+    fake_bm25.has_corpus_vocabulary.return_value = True
+    fake_bm25.is_term_in_corpus.side_effect = lambda term, v="16": term.lower() != "quantum"
+    fake_bm25.suggest_setting_name.return_value = None
+
+    fake_qdrant = MagicMock()
+    fake_qdrant.search.return_value = [
+        {
+            "chunk_id": "pg16-runtime-config-resource-shared-buffers",
+            "title": "shared_buffers",
+            "content": "Parameter: shared_buffers (integer) Sets the amount of memory for shared memory buffers. enable caching.",
+            "score": 0.82,
+            "version": "16",
+        }
+    ]
+
+    settings_stub = SimpleNamespace(RETRIEVAL_LIMIT=5, RETRIEVAL_SCORE_THRESHOLD=0.60)
+
+    with (
+        patch("evidenceflow.graph.nodes.retriever.get_settings", return_value=settings_stub),
+        patch("evidenceflow.graph.nodes.retriever.get_evidence_qdrant_client", return_value=fake_qdrant),
+        patch("evidenceflow.graph.nodes.retriever.get_bm25_index", return_value=fake_bm25),
+    ):
+        # 1. h19: real setting + fake modifier 'quantum' -> must abstain with MISSING_KEYWORD
+        h19_state = EvidenceFlowState(
+            query="How do I set shared_buffers to enable quantum caching in Postgres 16?",
+            target_version="16",
+        )
+        res_h19 = retriever_node(h19_state)
+        assert res_h19["is_abstained"] is True
+        assert res_h19["abstention_code"] == "MISSING_KEYWORD"
+        # Explicit param query should have searched with limit=5
+        assert fake_qdrant.search.call_args.kwargs["limit"] == 5
+
+        # 2. h10: descriptive paraphrase without snake_case parameter -> expands search limit to >= 8
+        fake_qdrant.search.reset_mock()
+        fake_qdrant.search.return_value = [
+            {
+                "chunk_id": "pg16-runtime-config-resource-work-mem",
+                "title": "work_mem",
+                "content": "work_mem controls memory a sort can use before writing to temporary files.",
+                "score": 0.78,
+                "version": "16",
+            }
+        ]
+        h10_state = EvidenceFlowState(
+            query="Which setting controls how much memory a sort can use before temporary files?",
+            target_version="16",
+        )
+        res_h10 = retriever_node(h10_state)
+        assert res_h10["is_abstained"] is False
+        assert fake_qdrant.search.call_args.kwargs["limit"] == 8
+
+
+def test_retriever_h14_filters_release_notes_from_config_queries():
+    """Configuration queries must ignore release-note bleed and detect VERSION_MISSING in prior versions."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, patch
+    from evidenceflow.graph.nodes.retriever import retriever_node
+
+    release_16_chunk = {
+        "chunk_id": "pg16-release-16-96b6fa3f68",
+        "doc_name": "release-16.html",
+        "doc_type": "release_notes",
+        "title": "Remove server parameter vacuum_defer_cleanup_age",
+        "content": "Remove server parameter vacuum_defer_cleanup_age.",
+        "score": 0.89,
+        "version": "16",
+    }
+    config_15_chunk = {
+        "chunk_id": "pg15-runtime-config-resource-vacuum-defer-cleanup-age",
+        "doc_name": "runtime-config-resource.html",
+        "doc_type": "configuration",
+        "title": "vacuum_defer_cleanup_age",
+        "content": "Parameter: vacuum_defer_cleanup_age (integer) Default is 0.",
+        "score": 0.88,
+        "version": "15",
+    }
+
+    def fake_search(query: str, version: str = "16", limit: int = 5):
+        if version == "16":
+            return [release_16_chunk]
+        if version == "15":
+            return [config_15_chunk]
+        return []
+
+    fake_qdrant = MagicMock()
+    fake_qdrant.search.side_effect = fake_search
+
+    fake_bm25 = MagicMock()
+    fake_bm25.search.side_effect = fake_search
+    fake_bm25.has_corpus_vocabulary.return_value = False
+
+    settings_stub = SimpleNamespace(RETRIEVAL_LIMIT=5, RETRIEVAL_SCORE_THRESHOLD=0.60)
+
+    with (
+        patch("evidenceflow.graph.nodes.retriever.get_settings", return_value=settings_stub),
+        patch("evidenceflow.graph.nodes.retriever.get_evidence_qdrant_client", return_value=fake_qdrant),
+        patch("evidenceflow.graph.nodes.retriever.get_bm25_index", return_value=fake_bm25),
+    ):
+        # 1. Configuration query for removed setting -> excludes release notes, returns VERSION_MISSING
+        h14_state = EvidenceFlowState(
+            query="What is vacuum_defer_cleanup_age in Postgres 16 and what is its default?",
+            target_version="16",
+        )
+        res_h14 = retriever_node(h14_state)
+        assert res_h14["is_abstained"] is True
+        assert res_h14["abstention_code"] == "VERSION_MISSING"
+
+        # 2. Explicit release-notes query -> preserves release-16 chunk
+        rel_state = EvidenceFlowState(
+            query="Was vacuum_defer_cleanup_age removed in Postgres 16 release notes?",
+            target_version="16",
+        )
+        res_rel = retriever_node(rel_state)
+        assert res_rel["is_abstained"] is False
+        assert res_rel["retrieved_passages"][0]["chunk_id"] == "pg16-release-16-96b6fa3f68"
+
+
+

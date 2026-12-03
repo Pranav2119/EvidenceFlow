@@ -64,10 +64,17 @@ def index_chunks(
         points = []
         for chunk, vector in zip(batch, embeddings):
             point_id = generate_qdrant_uuid(chunk["id"])
+            doc_name = chunk["doc_name"]
+            doc_type = (
+                "release_notes"
+                if str(doc_name).startswith("release-") or "-release-" in str(chunk["id"])
+                else "configuration"
+            )
             payload = {
                 "chunk_id": chunk["id"],
                 "version": chunk["version"],
-                "doc_name": chunk["doc_name"],
+                "doc_name": doc_name,
+                "doc_type": doc_type,
                 "section": chunk.get("section", ""),
                 "title": chunk.get("title", ""),
                 "content": chunk["content"],
