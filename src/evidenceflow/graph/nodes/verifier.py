@@ -270,6 +270,7 @@ def normalize_text(text: str) -> str:
 def verify_statement_value_presence(
     statement: str,
     passage_content: str,
+    answer_params: Optional[Set[str]] = None,
 ) -> Tuple[List[str], Optional[str]]:
     """
     Verifies that specific quantities, units, and enum states mentioned in the statement
@@ -365,29 +366,57 @@ def verify_statement_value_presence(
         primary_m = re.search(r"Parameter:\s*([a-z0-9_]+)", passage_content, re.IGNORECASE)
         primary_chunk_setting = primary_m.group(1).lower() if primary_m else None
 
-        if primary_chunk_setting and primary_chunk_setting in stmt_params:
+        defined_chunk_params = {
+            m.lower()
+            for m in re.findall(
+                r"(?:parameter:\s*|\b)([a-z][a-z0-9]*_[a-z0-9_]+)\s*\(\s*(?:integer|real|boolean|enum|string|floating\s+point)",
+                passage_content,
+                re.IGNORECASE,
+            )
+        }
+        if primary_chunk_setting:
+            defined_chunk_params.add(primary_chunk_setting)
+
+        if primary_chunk_setting and any(
+            re.search(r"\b" + re.escape(primary_chunk_setting) + r"\b", p) for p in stmt_params
+        ):
             target_p = primary_chunk_setting
         elif stmt_params:
             target_p = stmt_params[0]
         else:
             target_p = None
 
+        # Allow explanatory prose mentions of another setting in single-setting chunks
+        # (e.g. autovacuum_vacuum_cost_limit referencing vacuum_cost_limit) when the answer
+        # context is about primary_chunk_setting and target_p is not claimed as the subject.
+        is_single_setting_chunk = bool(primary_chunk_setting and len(defined_chunk_params) <= 1)
+        context_has_primary = bool(primary_chunk_setting and answer_params and primary_chunk_setting in answer_params)
+        target_explicitly_claimed = bool(
+            target_p
+            and re.search(
+                rf"\b{re.escape(target_p)}\s+(?:defaults?\s+to|default\s+(?:value\s+)?is|is\s+set\s+to|=)",
+                statement,
+                re.IGNORECASE,
+            )
+        )
+
         # In multi-setting chunks: ensure value belongs to the claimed setting.
         # Single-setting chunks (where target_p is the primary chunk setting) do not fail
         # when other parameters are mentioned in explanatory prose [Rule j].
         if target_p and not (primary_chunk_setting and target_p == primary_chunk_setting):
-            if chunk_params and len(set(p for _, p in chunk_params)) > 1:
-                setting_matched = any(
-                    active_p == target_p
-                    for _, _, active_p in matching_sentences
-                    if active_p
-                )
-                if not setting_matched:
-                    active_p_found = matching_sentences[0][2] or "another setting"
-                    return (
-                        [val],
-                        f"Value '{val}' appears in passage, but belongs to setting '{active_p_found}', not '{target_p}'.",
+            if not (is_single_setting_chunk and context_has_primary and not target_explicitly_claimed):
+                if chunk_params and len(set(p for _, p in chunk_params)) > 1:
+                    setting_matched = any(
+                        active_p == target_p
+                        for _, _, active_p in matching_sentences
+                        if active_p
                     )
+                    if not setting_matched:
+                        active_p_found = matching_sentences[0][2] or "another setting"
+                        return (
+                            [val],
+                            f"Value '{val}' appears in passage, but belongs to setting '{active_p_found}', not '{target_p}'.",
+                        )
 
         # If value is bound to an attribute (e.g. default / max / min / range),
         # verify that at least one sentence containing the value contains that attribute
@@ -497,6 +526,33 @@ def verifier_node(state: EvidenceFlowState) -> Dict[str, Any]:
         }
 
     # Failure Mode 3 (L1.5 & L2): Per-Citation Value & Proximity Presence Verification
+    answer_params = set(re.findall(r"\b[a-z][a-z0-9]*_[a-z0-9_]+\b", draft_answer.lower()))
+
+    def _fail_value_mismatch(
+        cid: str,
+        stmt_text: str,
+        missing: List[str],
+        err_detail: Optional[str],
+    ) -> Dict[str, Any]:
+        fail_reason = f"L1.5/L2 Value Verification Failed: {err_detail or missing} in source passage '{cid}'."
+        audit_entry = {
+            "node": "verifier",
+            "action": "l2_failed_value_mismatch",
+            "code": "VALUE_MISMATCH",
+            "chunk_id": cid,
+            "statement": stmt_text,
+            "missing_values": missing,
+            "detail": err_detail,
+            "l1_passed": False,
+        }
+        return {
+            "l1_passed": False,
+            "is_abstained": True,
+            "abstention_code": "VALUE_MISMATCH",
+            "abstention_reason": fail_reason,
+            "audit_trail": existing_audit + [audit_entry],
+        }
+
     statements = split_answer_into_citation_statements(draft_answer)
     for stmt_text, clause_cids in statements:
         if not stmt_text:
@@ -521,31 +577,15 @@ def verifier_node(state: EvidenceFlowState) -> Dict[str, Any]:
         if len(clause_cids) == 1:
             cid = clause_cids[0]
             passage_content = passage_map.get(cid, "")
-            missing, err_detail = verify_statement_value_presence(stmt_text, passage_content)
+            missing, err_detail = verify_statement_value_presence(
+                stmt_text, passage_content, answer_params=answer_params
+            )
             if missing or err_detail:
-                fail_reason = (
-                    f"L1.5/L2 Value Verification Failed: {err_detail or missing} in source passage '{cid}'."
-                )
-                audit_entry = {
-                    "node": "verifier",
-                    "action": "l2_failed_value_mismatch",
-                    "code": "VALUE_MISMATCH",
-                    "chunk_id": cid,
-                    "statement": stmt_text,
-                    "missing_values": missing,
-                    "detail": err_detail,
-                    "l1_passed": False,
-                }
-                return {
-                    "l1_passed": False,
-                    "is_abstained": True,
-                    "abstention_code": "VALUE_MISMATCH",
-                    "abstention_reason": fail_reason,
-                    "audit_trail": existing_audit + [audit_entry],
-                }
+                return _fail_value_mismatch(cid, stmt_text, missing, err_detail)
         else:
             # Multi-chunk citation: e.g. [^chunk1, ^chunk2]
             stmt_lower = stmt_text.lower()
+            cid_target_names: Dict[str, str] = {}
             targeted_cids = []
             for cid in clause_cids:
                 passage_content = passage_map.get(cid, "")
@@ -554,37 +594,67 @@ def verifier_node(state: EvidenceFlowState) -> Dict[str, Any]:
                 if not target_name:
                     parts = re.findall(r"[a-z0-9]+", cid.lower())
                     target_name = parts[-1] if parts else ""
-                if target_name and target_name in stmt_lower:
+                cid_target_names[cid] = target_name
+                if target_name and re.search(r"\b" + re.escape(target_name) + r"\b", stmt_lower):
                     targeted_cids.append(cid)
 
-            # If specific chunks were targeted by name, verify those targeted chunks
-            # (e.g. fsync statement citing [fsync, wal_sync_method])
+            # If specific chunks were targeted by exact parameter boundary, verify those first
+            # (e.g. fsync statement citing [fsync, wal_sync_method], or autovacuum_vacuum_cost_limit vs vacuum_cost_limit)
             cids_to_verify = targeted_cids if targeted_cids else clause_cids
 
-            for cid in cids_to_verify:
-                passage_content = passage_map.get(cid, "")
-                missing, err_detail = verify_statement_value_presence(stmt_text, passage_content)
+            if len(cids_to_verify) == 1:
+                cid = cids_to_verify[0]
+                missing, err_detail = verify_statement_value_presence(
+                    stmt_text, passage_map.get(cid, ""), answer_params=answer_params
+                )
                 if missing or err_detail:
-                    fail_reason = (
-                        f"L1.5/L2 Value Verification Failed: {err_detail or missing} in source passage '{cid}'."
-                    )
-                    audit_entry = {
-                        "node": "verifier",
-                        "action": "l2_failed_value_mismatch",
-                        "code": "VALUE_MISMATCH",
-                        "chunk_id": cid,
-                        "statement": stmt_text,
-                        "missing_values": missing,
-                        "detail": err_detail,
-                        "l1_passed": False,
-                    }
-                    return {
-                        "l1_passed": False,
-                        "is_abstained": True,
-                        "abstention_code": "VALUE_MISMATCH",
-                        "abstention_reason": fail_reason,
-                        "audit_trail": existing_audit + [audit_entry],
-                    }
+                    return _fail_value_mismatch(cid, stmt_text, missing, err_detail)
+            else:
+                # Multiple chunks cited together: evaluate each value-bearing clause against
+                # the cited chunks whose setting name appears in that clause (requiring all
+                # targeted chunks in the clause to support the claimed value).
+                sub_clauses = [
+                    c.strip()
+                    for c in re.split(r"[;.]|\b(?:while|whereas|but)\b|,", stmt_text, flags=re.IGNORECASE)
+                    if c.strip() and extract_claimed_values(c)
+                ]
+                if not sub_clauses:
+                    for cid in cids_to_verify:
+                        missing, err_detail = verify_statement_value_presence(
+                            stmt_text, passage_map.get(cid, ""), answer_params=answer_params
+                        )
+                        if missing or err_detail:
+                            return _fail_value_mismatch(cid, stmt_text, missing, err_detail)
+                else:
+                    for sub_clause in sub_clauses:
+                        sub_lower = sub_clause.lower()
+                        clause_targets = [
+                            cid for cid in cids_to_verify
+                            if cid_target_names.get(cid)
+                            and re.search(r"\b" + re.escape(cid_target_names[cid]) + r"\b", sub_lower)
+                        ]
+                        if clause_targets:
+                            for cid in clause_targets:
+                                missing, err_detail = verify_statement_value_presence(
+                                    sub_clause, passage_map.get(cid, ""), answer_params=answer_params
+                                )
+                                if missing or err_detail:
+                                    return _fail_value_mismatch(cid, sub_clause, missing, err_detail)
+                        elif len(sub_clauses) == 1:
+                            for cid in cids_to_verify:
+                                missing, err_detail = verify_statement_value_presence(
+                                    sub_clause, passage_map.get(cid, ""), answer_params=answer_params
+                                )
+                                if missing or err_detail:
+                                    return _fail_value_mismatch(cid, sub_clause, missing, err_detail)
+                        else:
+                            clause_results = [
+                                (cid, *verify_statement_value_presence(sub_clause, passage_map.get(cid, ""), answer_params=answer_params))
+                                for cid in cids_to_verify
+                            ]
+                            if not any(not m and not e for _, m, e in clause_results):
+                                cid, missing, err_detail = clause_results[0]
+                                return _fail_value_mismatch(cid, sub_clause, missing, err_detail)
 
     # Mark Citations as verified
     passage_hashes = {

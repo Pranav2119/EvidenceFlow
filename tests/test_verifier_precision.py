@@ -195,3 +195,87 @@ def test_cited_answers_keep_punctuation_markdown_and_adjacent_citations(ending):
     ))
     assert result["l1_passed"] is True
     assert result["is_abstained"] is False
+
+
+def test_overlapping_setting_prose_and_multi_chunk_citations():
+    """Overlapping names in prose or multi-chunk citations must not falsely fail or hide bad values."""
+    auto_passage = {
+        "chunk_id": "pg16-synth-auto-cost-limit",
+        "content": (
+            "Parameter: synth_auto_cost_limit ( integer )\n\n"
+            "If -1 is specified (which is the default), the regular synth_cost_limit value will be used."
+        ),
+    }
+    base_passage = {
+        "chunk_id": "pg16-synth-cost-limit",
+        "content": "Parameter: synth_cost_limit ( integer )\n\nThe default value is 200.",
+    }
+
+    # 1. Second sentence referencing prose fallback parameter in a single-setting chunk passes
+    res_prose = verifier_node(EvidenceFlowState(
+        query="What is synth_auto_cost_limit?",
+        draft_answer=(
+            "synth_auto_cost_limit controls automatic cost limits [^pg16-synth-auto-cost-limit]. "
+            "If -1 is specified (the default), the regular synth_cost_limit value is used [^pg16-synth-auto-cost-limit]."
+        ),
+        retrieved_passages=[auto_passage],
+        citations=[Citation(chunk_id="pg16-synth-auto-cost-limit", doc_name="doc", section="Sec", quote="-1")],
+    ))
+    assert res_prose["l1_passed"] is True
+    assert res_prose["is_abstained"] is False
+
+    # 2. Explicitly misattributing -1 to synth_cost_limit still fails
+    res_misattr = verifier_node(EvidenceFlowState(
+        query="What is synth_cost_limit?",
+        draft_answer="synth_cost_limit defaults to -1 [^pg16-synth-auto-cost-limit].",
+        retrieved_passages=[auto_passage],
+        citations=[Citation(chunk_id="pg16-synth-auto-cost-limit", doc_name="doc", section="Sec", quote="-1")],
+    ))
+    assert res_misattr["l1_passed"] is False
+    assert res_misattr["abstention_code"] == "VALUE_MISMATCH"
+
+    # 3. Multi-chunk citation where synth_cost_limit is a substring of synth_auto_cost_limit passes
+    res_multi = verifier_node(EvidenceFlowState(
+        query="What is synth_auto_cost_limit?",
+        draft_answer=(
+            "synth_auto_cost_limit defaults to -1 [^pg16-synth-auto-cost-limit, ^pg16-synth-cost-limit]."
+        ),
+        retrieved_passages=[auto_passage, base_passage],
+        citations=[
+            Citation(chunk_id="pg16-synth-auto-cost-limit", doc_name="doc", section="Sec", quote="-1"),
+            Citation(chunk_id="pg16-synth-cost-limit", doc_name="doc", section="Sec", quote="200"),
+        ],
+    ))
+    assert res_multi["l1_passed"] is True
+    assert res_multi["is_abstained"] is False
+
+    # 4. Multi-chunk cross-clause claim passes for valid values and rejects hallucinated values
+    res_multi_clauses = verifier_node(EvidenceFlowState(
+        query="What is synth_auto_cost_limit?",
+        draft_answer=(
+            "synth_auto_cost_limit defaults to -1, while synth_cost_limit defaults to 200 "
+            "[^pg16-synth-auto-cost-limit, ^pg16-synth-cost-limit]."
+        ),
+        retrieved_passages=[auto_passage, base_passage],
+        citations=[
+            Citation(chunk_id="pg16-synth-auto-cost-limit", doc_name="doc", section="Sec", quote="-1"),
+            Citation(chunk_id="pg16-synth-cost-limit", doc_name="doc", section="Sec", quote="200"),
+        ],
+    ))
+    assert res_multi_clauses["l1_passed"] is True
+
+    res_multi_bad = verifier_node(EvidenceFlowState(
+        query="What is synth_auto_cost_limit?",
+        draft_answer=(
+            "synth_auto_cost_limit defaults to -1, while synth_cost_limit defaults to 9999 "
+            "[^pg16-synth-auto-cost-limit, ^pg16-synth-cost-limit]."
+        ),
+        retrieved_passages=[auto_passage, base_passage],
+        citations=[
+            Citation(chunk_id="pg16-synth-auto-cost-limit", doc_name="doc", section="Sec", quote="-1"),
+            Citation(chunk_id="pg16-synth-cost-limit", doc_name="doc", section="Sec", quote="9999"),
+        ],
+    ))
+    assert res_multi_bad["l1_passed"] is False
+    assert res_multi_bad["abstention_code"] == "VALUE_MISMATCH"
+
