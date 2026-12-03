@@ -4,6 +4,30 @@ This document tracks all empirical evaluation runs, benchmark datasets, ablation
 
 > **Validity notice:** Historical entries below are preserved as records, not re-certified results. Review found cache-contaminated baseline calls, incorrect value scoring, and unsupported non-inferiority success claims. Do not use those historical comparisons as current resume evidence until the affected runs and methods have been revalidated.
 
+## Controlled Gemini-ON Dev Baseline & Frozen 20-Question Test Split (2026-12-03)
+
+### Pre-Evaluation Code Repairs Merged to `main`
+- **`29234d0`**: Judge-revised-answer re-verification (`REVISED` routes back to deterministic `verifier`, empty `revised_answer` fails closed), `d30`/`d40` early Layer 1 input-guardrail routing (`INJECTION` / `OUT_OF_SCOPE`), L2 semantic-cache exact version-set + parameter/numeric collision guards, and hash-backed cache-hit citation precision scoring in `ablation_runner.py`.
+- **`ded9ce8`**: Complete `usage_metadata` token accounting across `answer_writer`, `judge`, and `contradiction_analyst` (`extract_gemini_token_usage`), `h19` corpus-vocabulary modifier check, `h10` adaptive retrieval window (`>= 8` for descriptive queries), `h14` `doc_type` partitioning (`configuration` vs. `release_notes`), and atomic `pg_advisory_xact_lock` `step_ledger` allocation with production app-role fallback refusal.
+- **`f116f16`**: Overlapping-setting prose cross-reference support for single-setting chunks and `\b...\b` word-boundary + clause-level multi-chunk citation verification in `verifier.py`.
+
+### Controlled Gemini-ON Development Baseline (`benchmark_dev_40.json` v1.1)
+- **Artifact:** [dev_baseline_v1_1_gemini_on_post_review.json](../data/benchmarks/dev_baseline_v1_1_gemini_on_post_review.json) at commit `ded9ce8`.
+- **Controls:** `benchmark_dev_40.json` v1.1 (`SHA-256: 1274d3fdd110da2987f51cd9d890f82a74941bb59955c54b8ff42900dd7316dd`), `gemini-3.5-flash-lite`, `fastembed`, cache/memory/checkpointer OFF, 3 timed repeats after 1 discarded warm-up, `1.5s` pacing.
+- **Results:** **39/40 (97.5%)** answer/refusal decision accuracy, **1/24 (4.2%)** wrong refusals (`d08`), **0/16 (0.0%)** unexpected answers to refusal cases, **100.0% Recall@5**, **0.9583 MRR**, **23/24 (95.8%)** expected-value presence, **95.8%** citation precision / coverage / L1 self-check, **0** fallbacks, **0** flipped questions, **1810.8 ms median / 18724.7 ms P95** all-call latency (`7746.6 ms` median / `12833.5 ms` P95 on the 23 answered cases). `d30` refused in `29.5 ms` (`INJECTION`) and `d40` in `24.1 ms` (`OUT_OF_SCOPE`).
+- **Diagnostic finding:** `d08` failed due to overlapping-name clause binding (`autovacuum_vacuum_cost_limit` vs. `vacuum_cost_limit`), which was fixed and merged in `f116f16` prior to running the frozen test split.
+
+### Frozen 20-Question Test Split (`benchmark_test_frozen_20.json` v1.0)
+- **Dataset:** [benchmark_test_frozen_20.json](../data/benchmarks/benchmark_test_frozen_20.json) (`20` questions: `13` answerable, `7` required refusals; `SHA-256: e2a0b2b6d7fd732c19fabf5b8c4fdb319ae08aa405c54a1e8d5d112a07db211c`) at commit `f116f16`, with `fastembed` and cache/memory/checkpointer OFF, 3 timed repeats after 1 discarded warm-up.
+- **Gemini OFF (Deterministic Fallback)** — [test_frozen_20_gemini_off.json](../data/benchmarks/test_frozen_20_gemini_off.json) (`0.0s` pacing):
+  - **20/20 (100.0%)** answer/refusal decision accuracy (`0/13` wrong refusals, `0/7` unexpected answers)
+  - **100.0% Recall@5**, **1.0000 MRR**, **10/13 (76.9%)** expected-value presence, **100.0%** citation precision, **32.1%** citation-marker coverage, **13/13 (100.0%)** L1 self-check, **179.6 ms median / 271.6 ms P95** latency.
+- **Gemini ON (`gemini-3.5-flash-lite`)** — [test_frozen_20_gemini_on.json](../data/benchmarks/test_frozen_20_gemini_on.json) (`1.5s` pacing):
+  - **20/20 (100.0%)** answer/refusal decision accuracy (`0/13` wrong refusals, `0/7` unexpected answers)
+  - **100.0% Recall@5**, **1.0000 MRR**, **13/13 (100.0%)** expected-value presence, **100.0%** citation precision, **100.0%** citation-marker coverage, **13/13 (100.0%)** L1 self-check
+  - **0** fallbacks, **0** flipped questions, **1665.5 ms median / 12786.0 ms P95** all-call latency (`2145.4 ms` median / `13432.0 ms` P95 on the 13 answered cases).
+- **Remaining scope boundary:** These frozen-split metrics verify single-turn retrieval, rule/guardrail routing, deterministic value/citation presence, and L1 self-check; independent human semantic-entailment grading, multi-turn memory/cache ablation re-certification, and non-local MCP authentication remain separate work.
+
 ## Verifier Value and Trailing-Citation Repair (2026-11-26)
 
 ### Before: Recorded Before Verification Changes

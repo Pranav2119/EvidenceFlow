@@ -9,7 +9,7 @@
 **EvidenceFlow AI** is an inspectable research-assistance prototype for complex, multi-turn technical questions over versioned PostgreSQL documentation (versions 14, 15, and 16).
 
 > [!IMPORTANT]
-> **Readiness review is in progress.** [CI at commit `613f1cc`](https://github.com/Pranav2119/EvidenceFlow/actions/runs/45863511959) passed **369 tests** and the configured metric gates, and recorded the latest uncached v1.1 development capture (`40/40` decision agreement, `24/24` expected-value presence, `16/16` expected refusals across 40 questions / 120 timed observations with Gemini, memory, cache, and checkpointing disabled). This verifies those checks, not production readiness, semantic entailment, or Gemini synthesis quality. Currently **10 of 22 actionable finding groups are closed and 12 remain open or partially resolved**; Gemini-enabled evaluation and the frozen 20-question test split remain pending. See the [review roadmap](docs/ROADMAP.md) and [experiment ledger](docs/experiments.md#verifier-value-and-trailing-citation-repair-2026-11-26).
+> **Evaluation-driven prototype (post-review results recorded).** Code repairs through commit `f116f16` passed full Docker-backed CI, and controlled evaluations are now recorded on both the v1.1 development set and the frozen 20-question single-turn test split ([benchmark_test_frozen_20.json](data/benchmarks/benchmark_test_frozen_20.json), cache/memory/checkpointer OFF): with **Gemini ON** (`gemini-3.5-flash-lite`), **20/20 (100.0%)** answer/refusal decision accuracy, **13/13 (100.0%)** expected-value presence, **100.0% Recall@5**, **1.0000 MRR**, **100.0%** citation precision/coverage, and **0/7** unexpected answers (**1665.5 ms** median all-call / **2145.4 ms** answered); with **Gemini OFF**, **20/20 (100.0%)** decision accuracy and **10/13 (76.9%)** expected-value presence (**179.6 ms** median). This verifies single-turn retrieval, guardrails, and deterministic L1/L1.5 checks—not production readiness, independent human semantic-entailment grading, or re-certified Tier 2/3 multi-turn ablation claims. See [docs/ROADMAP.md](docs/ROADMAP.md) and [docs/experiments.md](docs/experiments.md).
 
 The baseline path combines:
 1. **Rule-Based Guardrails & Abstention Routing**: Checks inputs and retrieved evidence, with refusal paths for detected unsafe or unsupported requests.
@@ -319,14 +319,10 @@ to those unchanged outputs gives 95.0% decision agreement, entirely from the two
 label corrections, not better answers. The original JSON is preserved unchanged;
 see the [audit and label-only comparison](docs/experiments.md#development-label-audit-v11-2026-11-25).
 
-The latest verified v1.1 uncached development capture is `dev-baseline-45863511959-1`
-at commit `613f1cc` ([CI run 45863511959](https://github.com/Pranav2119/EvidenceFlow/actions/runs/45863511959)):
-**369 tests** passed, with **40/40** decision agreement, **24/24** expected-value
-presence, **16/16** expected refusals, and **38.1 ms median / 82.4 ms P95** latency
-on that hosted runner. Ten of 22 actionable review finding groups are closed and 12
-remain open or partially resolved; Gemini-enabled evaluation and the frozen
-20-question test split remain pending
-([experiments.md](docs/experiments.md#verifier-value-and-trailing-citation-repair-2026-11-26)).
+The latest verified post-review captures are recorded in [docs/experiments.md](docs/experiments.md#controlled-gemini-on-dev-baseline--frozen-20-question-test-split-2026-12-03):
+- **Controlled Gemini-ON Dev Baseline** ([dev_baseline_v1_1_gemini_on_post_review.json](data/benchmarks/dev_baseline_v1_1_gemini_on_post_review.json), commit `ded9ce8`, v1.1 40 questions): **39/40 (97.5%)** decision accuracy, **23/24 (95.8%)** expected-value presence, **100.0% Recall@5**, **0/16** false answers (`d08` overlapping-setting issue subsequently repaired in `f116f16`).
+- **Frozen 20-Question Test Split — Gemini OFF** ([test_frozen_20_gemini_off.json](data/benchmarks/test_frozen_20_gemini_off.json), commit `f116f16`): **20/20 (100.0%)** decision accuracy, **10/13 (76.9%)** expected-value presence, **100.0% Recall@5**, **1.0000 MRR**, **179.6 ms** median latency.
+- **Frozen 20-Question Test Split — Gemini ON** ([test_frozen_20_gemini_on.json](data/benchmarks/test_frozen_20_gemini_on.json), commit `f116f16`, `gemini-3.5-flash-lite`): **20/20 (100.0%)** decision accuracy, **13/13 (100.0%)** expected-value presence, **100.0% Recall@5**, **1.0000 MRR**, **100.0%** citation precision/coverage, **0/7** false answers, **1665.5 ms** median all-call latency (**2145.4 ms** answered).
 
 ### 3. Run the 40-Question Guardrail Benchmark Exam
 Evaluates the entire pipeline against legitimate questions, prompt injections, fake technical features, and out-of-domain queries:
