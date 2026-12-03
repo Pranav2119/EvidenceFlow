@@ -15,7 +15,11 @@ from evidenceflow.graph.nodes.judge import (
     l2_judge_node,
     build_judge_prompt,
 )
-from evidenceflow.graph.workflow import create_evidenceflow_graph
+from evidenceflow.graph.workflow import (
+    create_evidenceflow_graph,
+    route_after_judge,
+    route_after_verifier,
+)
 
 
 def test_selective_invocation_triggers():
@@ -121,6 +125,20 @@ def test_l2_judge_deterministic_rejected_on_hallucination():
     assert result["score"] < 0.5
     assert "unsupported parameter values" in result["reasoning"]
     assert "9999" in result["reasoning"]
+
+
+@pytest.mark.parametrize(
+    "claim, evidence, verdict",
+    [("8MB", "128MB", "REJECTED"), ("3", "three", "AFFIRMED"), ("60s", "1min", "AFFIRMED")],
+)
+def test_deterministic_judge_uses_complete_equivalent_values(claim, evidence, verdict):
+    result = evaluate_l2_deterministic(
+        query="What is synth_limit?",
+        draft_answer=f"synth_limit defaults to {claim} [^chunk1].",
+        passages=[{"chunk_id": "chunk1", "content": f"synth_limit defaults to {evidence}."}],
+        citations=[{"chunk_id": "chunk1"}],
+    )
+    assert result["verdict"] == verdict
 
 
 def test_l2_judge_node_bypassed_for_standard_query():
@@ -314,3 +332,144 @@ def test_end_to_end_workflow_with_l2_judge_invocation():
     # 3. Audit trail records l2_arbitrated
     actions = [s.get("action") for s in final_state["audit_trail"]]
     assert "l2_arbitrated" in actions
+
+
+def test_l2_judge_revised_without_text_fails_closed():
+    """A REVISED verdict with missing/blank revised_answer must fail closed."""
+    state = EvidenceFlowState(
+        query="Compare vacuum_cost_page_dirty in Postgres 14 vs 16",
+        target_version="16",
+        prior_version="14",
+        contradiction_detected=True,
+        retrieved_passages=[
+            {"chunk_id": "pg14-dirty", "content": "vacuum_cost_page_dirty is 20", "score": 0.8},
+            {"chunk_id": "pg16-dirty", "content": "vacuum_cost_page_dirty is 0", "score": 0.8},
+        ],
+        draft_answer="In PG14 it is 20 [^pg14-dirty].",
+        citations=[Citation(chunk_id="pg14-dirty", doc_name="pg14", section="Resource", quote="20", is_verified=True)],
+        l1_passed=True,
+    )
+
+    mock_llm_response = MagicMock()
+    mock_llm_response.text = '{"verdict": "REVISED", "score": 0.7, "reasoning": "Needs minor edit", "revised_answer": "   "}'
+    mock_client = MagicMock()
+    mock_client.models.generate_content.return_value = mock_llm_response
+
+    with patch("evidenceflow.graph.nodes.judge.get_gemini_judge_client", return_value=mock_client):
+        updates = l2_judge_node(state)
+
+    assert updates["l2_verdict"] == "REJECTED"
+    assert updates["l2_passed"] is False
+    assert updates["is_abstained"] is True
+    assert updates["abstention_code"] == "L2_REJECTED"
+
+
+def test_route_after_judge_and_verifier_loop_guard():
+    """REVISED routes back to verifier; after re-verification, route_after_verifier ends without looping."""
+    revised_state = EvidenceFlowState(
+        query="q",
+        l2_invoked=True,
+        l2_passed=True,
+        l2_verdict="REVISED",
+        l1_passed=True,
+        contradiction_detected=True,
+    )
+    assert route_after_judge(revised_state) == "verifier"
+    assert route_after_verifier(revised_state) == "__end__"
+
+    affirmed_state = revised_state.model_copy(update={"l2_verdict": "AFFIRMED"})
+    assert route_after_judge(affirmed_state) == "__end__"
+
+    failed_reverify = revised_state.model_copy(update={"l1_passed": False, "is_abstained": True})
+    assert route_after_verifier(failed_reverify) == "abstention"
+
+
+@pytest.mark.parametrize(
+    "revised_answer, expect_abstained, expect_code",
+    [
+        (
+            "In PG14, vacuum_cost_page_dirty is 9999 [^pg14-dirty]. In PG16, it is 0 [^pg16-dirty].",
+            True,
+            "VALUE_MISMATCH",
+        ),
+        (
+            "In PG14, vacuum_cost_page_dirty is 20 [^pg14-dirty]. In PG16, it is 0 [^pg16-dirty].",
+            False,
+            None,
+        ),
+    ],
+)
+def test_workflow_reverifies_judge_revised_answer(revised_answer, expect_abstained, expect_code):
+    """Compiled graph must re-run verifier on judge-revised answers and terminate in one pass."""
+    mock_passages = [
+        {
+            "chunk_id": "pg14-dirty",
+            "content": "Parameter: vacuum_cost_page_dirty (integer)\nThe default value is 20.",
+            "score": 0.85,
+            "version": "14",
+            "section": "Resource",
+        },
+        {
+            "chunk_id": "pg16-dirty",
+            "content": "Parameter: vacuum_cost_page_dirty (integer)\nThe default value is 0.",
+            "score": 0.85,
+            "version": "16",
+            "section": "Resource",
+        },
+    ]
+
+    def mock_planner(state: EvidenceFlowState, **kwargs):
+        return {
+            "target_version": "16",
+            "prior_version": "14",
+            "sub_queries": [state.query],
+            "audit_trail": list(state.audit_trail) + [{"node": "planner", "action": "planned"}],
+        }
+
+    def mock_retriever(state: EvidenceFlowState, **kwargs):
+        return {
+            "retrieved_passages": mock_passages,
+            "is_abstained": False,
+            "audit_trail": list(state.audit_trail) + [{"node": "retriever", "action": "passages_retrieved"}],
+        }
+
+    def mock_contradiction(state: EvidenceFlowState, **kwargs):
+        return {
+            "contradiction_detected": True,
+            "contradiction_details": {"contradiction_detected": True, "relationship_type": "SUPERSEDES"},
+            "audit_trail": list(state.audit_trail) + [{"node": "contradiction_analyst", "action": "analyzed"}],
+        }
+
+    def mock_writer(state: EvidenceFlowState, **kwargs):
+        return {
+            "draft_answer": "In PG14, vacuum_cost_page_dirty is 20 [^pg14-dirty]. In PG16, it is 0 [^pg16-dirty].",
+            "citations": [
+                Citation(chunk_id="pg14-dirty", doc_name="pg14", section="Resource", quote="20"),
+                Citation(chunk_id="pg16-dirty", doc_name="pg16", section="Resource", quote="0"),
+            ],
+            "audit_trail": list(state.audit_trail) + [{"node": "answer_writer", "action": "drafted"}],
+        }
+
+    mock_llm_response = MagicMock()
+    mock_llm_response.text = (
+        f'{{"verdict": "REVISED", "score": 0.85, "reasoning": "Clarified wording.", "revised_answer": "{revised_answer}"}}'
+    )
+    mock_client = MagicMock()
+    mock_client.models.generate_content.return_value = mock_llm_response
+
+    with (
+        patch("evidenceflow.graph.workflow.planner_node", side_effect=mock_planner),
+        patch("evidenceflow.graph.workflow.retriever_node", side_effect=mock_retriever),
+        patch("evidenceflow.graph.workflow.contradiction_analyst_node", side_effect=mock_contradiction),
+        patch("evidenceflow.graph.workflow.answer_writer_node", side_effect=mock_writer),
+        patch("evidenceflow.graph.nodes.judge.get_gemini_judge_client", return_value=mock_client),
+    ):
+        app = create_evidenceflow_graph(enable_audit=False, enable_memory=False, enable_cache=False)
+        final_state = app.invoke(EvidenceFlowState(query="Compare vacuum_cost_page_dirty in Postgres 14 vs 16"))
+
+    assert mock_client.models.generate_content.call_count == 1
+    assert final_state["is_abstained"] is expect_abstained
+    assert final_state.get("abstention_code") == expect_code
+    verifier_steps = [entry for entry in final_state["audit_trail"] if entry.get("node") == "verifier"]
+    assert len(verifier_steps) == 2
+

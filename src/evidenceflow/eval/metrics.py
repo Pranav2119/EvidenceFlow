@@ -4,9 +4,25 @@ Computes IR ranking metrics, guardrail error rates, citation entailment, and val
 Enforces zero-division guards on all ratio calculations.
 """
 
+import hashlib
+import json
 import re
 from typing import Any, Dict, List, Optional, Set
-from evidenceflow.graph.nodes.verifier import get_equivalent_quantities
+from evidenceflow.graph.nodes.verifier import get_equivalent_quantities, value_token_pattern
+
+
+def get_dataset_metadata(dataset: Dict[str, Any]) -> Dict[str, Optional[str]]:
+    """Identify parsed dataset content, ignoring JSON layout and object key order."""
+    version = dataset.get("version")
+    if version is not None and not isinstance(version, str):
+        raise ValueError("Benchmark dataset version must be a string")
+    canonical = json.dumps(
+        dataset, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False,
+    ).encode("utf-8")
+    return {
+        "dataset_version": version,
+        "dataset_sha256": hashlib.sha256(canonical).hexdigest(),
+    }
 
 
 def matches_ground_truth_passage(
@@ -173,8 +189,8 @@ def check_value_accuracy(
     expected_value: Optional[str],
 ) -> bool:
     """
-    Checks if expected_value (or any unit-equivalent representation)
-    is present in the generated answer.
+    Checks for a complete value token (or unit-equivalent representation),
+    excluding citation IDs. Presence alone does not establish factual correctness.
     Returns True if expected_value is None (unspecified) or if a valid match is found.
     """
     if expected_value is None:
@@ -200,16 +216,12 @@ def check_value_accuracy(
     if exp_str in NUMBER_WORD_MAP:
         variants.add(NUMBER_WORD_MAP[exp_str])
 
-    answer_lower = answer.lower()
+    answer_lower = re.sub(r"\[\^[^\]]+\]", "", answer.lower())
     for v in variants:
         v_clean = v.strip()
         if not v_clean:
             continue
-        # Check direct substring or word boundary match
-        pattern = r"(?:\b|\s|^)" + re.escape(v_clean) + r"(?:\b|\s|$)"
-        if re.search(pattern, answer_lower):
-            return True
-        if v_clean in answer_lower:
+        if re.search(value_token_pattern(v_clean), answer_lower):
             return True
 
     return False

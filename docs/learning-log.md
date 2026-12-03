@@ -1054,3 +1054,309 @@ Standard software CI tests verify code syntax, deterministic functions, and sche
 #### Q3: How does the CI gate test cache integrity without calling live LLMs?
 **Answer**:  
 Calling proprietary LLMs inside CI builds introduces cost, rate-limiting, and network flakiness. Our CI gate evaluates cache integrity through deterministic cryptographic probing: it primes the L1 Exact cache with a verified entry under PostgreSQL 16 scope, then executes 4 synthetic probes: (1) querying under PostgreSQL 14 scope (asserting 0 cross-version leaks), (2) querying under a tampered configuration hash (asserting 0 configuration leaks), (3) querying the exact key (asserting valid hit delivery), and (4) querying after chunk invalidation (asserting stale eviction). This achieves mathematical proof of cache isolation in under 5 milliseconds with zero external API calls.
+
+---
+
+## Session 18: CI-Only Reproducibility Repair (Draft for Author Review)
+**Date**: 2026-11-23
+**Scope**: CI provisioning and local setup documentation only. Application logic, dependency manifests, the lockfile, local Compose configuration, and benchmark data are unchanged.
+
+### Concepts and Trade-offs
+- A container health check runs inside the container. CI's Qdrant check required `curl`, which its image does not include; the replacement uses the same Bash TCP check as local Compose.
+- A healthy database is not a populated database. Fresh CI containers need PostgreSQL migrations, Qdrant indexing from the committed corpus, and Neo4j schema/version initialization before integration tests.
+- CI uses local FastEmbed and an empty Gemini key at job scope. These settings do not overwrite the local `.env` or change existing Docker volumes.
+
+### Changes and Verification
+- Pinned CI's uv version to `0.13.5`, retained frozen dependency installation, corrected the PostgreSQL health-check identity, and added the missing database initialization steps.
+- Restored the project `.venv` on Windows with uv `0.13.5` and Python `3.13.17`; the frozen install built the project and installed the existing locked dependencies successfully.
+- Workflow YAML checks passed for service-setting consistency, health-command parity with Compose, bootstrap ordering, and absence of destructive bootstrap flags or ignored failures.
+- Full test collection succeeded: **248 tests collected**, not 248 tests passed.
+- The targeted offline MCP and contradiction checks returned **15 passed, 1 failed**. The existing `test_contradiction_analyst_node_execution` expects `SUPERSEDES` when a compression option is added, but the implementation returns `NO_CONTRADICTION` as soon as it sees equal defaults. This application logic was not changed in the CI-only repair.
+- Review correction: the unchanged external async tests passed **8/8** before editing. Locked AnyIO `4.15.1` selects available backends, so missing Trio was not a reproduced failure and no shared test fixture was added.
+- The frozen benchmark test dataset was not opened or executed. No benchmark scores were recalculated.
+
+### Remaining Verification and Reflection
+- A Docker-backed GitHub Actions run is still required; the known offline application failure prevents declaring the full workflow green.
+- For a routine local pull, preserve `.env` and database volumes, run `uv sync --frozen`, and start existing services. Database deletion or collection recreation is not part of this update.
+- Rewrite in my own words: why container readiness differs from corpus readiness, why pinned-environment execution can disprove a static-review assumption, and why a failing application test must not be hidden by a CI configuration repair.
+
+### Remote CI Follow-up: Embedding Model Availability
+- GitHub Actions run `45156516876` verified successful container initialization, checkout, uv/Python setup, dependency installation, and PostgreSQL migrations. Indexing then failed because anonymous Hugging Face model downloads hit HTTP 429; the reported quota window was 300 seconds.
+- The CI follow-up restores a model cache keyed by the lockfile and embedding module, prepares the unchanged model with at most three attempts and 300-second pauses, and verifies offline loading/vector size before saving the cache. Saving before application tests prevents an unrelated test failure from discarding a successful model download.
+- Indexing and tests inherit `HF_HUB_OFFLINE=1`; only model preparation enables Hub access. This is CI configuration, not a change to the embedding provider, model, or retrieval algorithm.
+- The exact Bash retry script passed stubbed checks for immediate success (one call, no wait), recovery on the third attempt (three calls, two waits), and persistent failure (exit 1 after three calls and two waits).
+- A local model-download check returned invalid JSON from the external service and did not reach inference. Offline model loading is therefore not claimed as locally verified; it must pass explicitly in the next GitHub run.
+
+---
+
+## Session 19: Deterministic Option-Change Detection (Draft for Author Review)
+**Date**: 2026-11-23
+**Scope**: One comparison decision and its focused tests. No project files, database data, or existing learning-log content were deleted.
+
+- Failure scenario: two synthetic passages both say `Default is off`, but the newer passage adds `zstd`. The comparison returned `NO_CONTRADICTION` before checking the option sets.
+- The strengthened tests reproduced the issue with **2 failed, 5 passed**. The node test explicitly disables LLM use and mocks only the graph-write boundary; the separate real Neo4j integration test remains enabled.
+- The fix checks option changes before concluding that equal defaults imply no detected change. Changed-default comparisons retain their existing priority.
+- After the fix, all **7 focused regression cases passed**. Equal defaults plus added options return `SUPERSEDES` with `evolution_type=options_update`; identical default-only passages still return `NO_CONTRADICTION` and retain their version/value details.
+- These are component regression results, not latency benchmarks or overall quality measurements. The full CI rerun and the remaining critical cache, citation, version-state, and scoring repairs are still required before an interview-readiness approval.
+- Rewrite in my own words: why an unchanged default does not imply unchanged supported behavior, and why a deterministic unit test should not depend on a live LLM or database.
+
+### Verification Follow-up
+- [GitHub Actions run 45172813930](https://github.com/Pranav2119/EvidenceFlow/actions/runs/45172813930), commit `aa83738`, subsequently passed **249 tests**, with one warning, and all configured metric gates. This supersedes the earlier pending-CI notes, not the remaining correctness findings.
+
+---
+
+## Session 20: Trustworthy Measurement Controls (Draft for Author Review)
+
+### Concepts and Concrete Failure Cases
+- A scorer must distinguish a complete value from a substring: expected `8MB` must not match `128MB`, and expected `1` must not match `-1` or `0.1`. Citation IDs are metadata, not answer values.
+- A scalar checker accepts one expected value. The ablation runner now checks every required value individually: `["4MB", "8MB"]` passes only when both are present. This remains a presence check, not semantic proof of an answer.
+- An uncached baseline must disable cache during warm-up as well as timed execution. Otherwise the benchmark can compare cached work against the wrong baseline.
+- Non-inferiority asks whether a quality drop exceeds a predefined margin; `0.02` means two percentage points. A confidence bound expresses uncertainty about that drop. One observation or constant observed samples cannot justify the old zero-uncertainty proof claims.
+
+### Verified Synthetic Outcomes
+- The three evaluation test files initially produced **20 failed, 19 passed**. Two added CLI cases also failed. After the repair, all **41 focused tests passed**.
+- A synthetic baseline invocation with `repeats=2` calls the mocked pipeline three times: warm-up, repeat 0, repeat 1. Every call has `enable_cache=False`; the returned benchmark metadata says `cache_mode=OFF`.
+- Samples `[1.0]` and `[0.0]` now retain their observed difference of `1.0`, but return `INCONCLUSIVE` with unavailable inference fields instead of invented success.
+- Inconclusive CLI runs write their report, render unavailable statistics as `N/A`, and exit `1` even with `--break-it`. The tests redirect outputs to temporary paths, not the historical experiment files.
+- Positive controls still accept complete values, signed values, decimals, and existing unit equivalences. No project files, original notes, benchmark data, or database volumes were deleted.
+
+### Trade-offs and Remaining Work
+- Kept the existing normal approximation as an explicitly exploratory calculation instead of introducing an unreviewed statistical method. Correlated repeats and self-reported L1 success still cannot establish independent quality preservation.
+- Updated new-report field names and their consumers: `ci_upper_bound`, `confidence_level`, and `z_stat`. Historical JSON artifacts remain unchanged.
+- Corrected README guarantees and labeled old performance results as requiring revalidation. No measured performance improvement is claimed from these component tests.
+- No dependency versions, prompts, retrieval logic, graph wiring, memory schema, cache implementation, or local service configuration changed.
+- Next: approved publication and full CI verification, a fresh development-only baseline with honestly labeled metrics, then measured citation/cache/version-state repairs. The frozen test split remains untouched.
+
+### Author Reflection
+- Explain why `128MB` matching expected `8MB` makes a benchmark unreliable even if the application test suite is green.
+- Explain why a warm-up cache hit would invalidate an uncached latency comparison.
+- Explain why "all observed checks passed" is different from statistical proof that quality cannot degrade.
+
+### Shutdown
+- No application or database services were started for this repair, so there is nothing to stop on this validation machine.
+- On the original development machine, stop foreground Python/MCP processes with `Ctrl+C` when finished. If databases are no longer needed, `docker compose stop` stops containers while retaining their volumes; `docker compose start` starts those existing containers again.
+
+---
+
+## Session 21: Capturing an Inspectable Development Baseline (Draft for Author Review)
+
+### Starting Point and Scope
+- Evaluator repair `cb4c996` passed the full GitHub suite: **275 tests**, one Qdrant compatibility warning, and all metric gates. The compatibility warning and connection-pool shutdown delays also occurred before that repair.
+- Use CI's fresh databases rather than local/shared services. Keep the answering pipeline, retrieval settings, prompts, cache implementation, memory logic, dependency versions, and corpus unchanged while measuring their current behavior.
+- The development dataset has 40 unique questions: 26 answerable cases and 14 expected refusals. Each answerable case has an expected value and ground-truth evidence.
+
+### Measurement Controls and Failure Exercises
+- Run one warm-up and three timed calls per question with Gemini, memory, the scoped answer cache, and checkpointing off. A warm model/connection is allowed; a reused cached answer is not.
+- Capture before tests so test-created database changes cannot affect the baseline. Upload the JSON first so a later test failure does not discard an otherwise completed measurement.
+- Keep each timed draft and its citation/retrieval IDs, rather than only a 160-character preview of the last answer. For example, an early `4MB` answer and a later `128MB` answer must both remain inspectable.
+- A synthetic answered-but-wrong case correctly shows **100% decision accuracy but 0% expected-value presence**. These are unit-test outputs, not project benchmark scores; they demonstrate why the two metrics cannot be conflated.
+- Force `cache_hit=True` during warm-up or a timed call: the evaluator now rejects the run. Force a pipeline or dataset-loading error: temporary settings must remain/restored correctly. Give an empty dataset: the evaluator must fail instead of manufacturing zero-valued results.
+
+### Verification and Limits
+- Before implementation: **6 failed, 5 passed** runner tests. After implementation: **47 passed** across the three evaluation test files.
+- Read-only workflow validation passed for the development-only command, execution order, unique artifact names, and unchanged full-test and metric-gate commands.
+- A shared invocation helper keeps both execution paths' controls identical and restores temporary settings in `finally`. It does not modify graph wiring or answer logic.
+- Existing numeric metric keys are retained for compatibility, but definitions and printed labels state what they actually measure. Temperature is unknown/not applicable (`null`), not falsely reported as configured to zero.
+- Real CI baseline results are pending at this preparation stage. The offline baseline cannot establish Gemini synthesis quality, statistical non-inferiority, or production performance.
+
+### Author Reflection and Shutdown
+- Explain why an answer/refusal decision can be correct while the answer's numeric value is wrong.
+- Explain why adding many quick refusals could lower the overall median latency without making retrieval faster.
+- No local application/database services were started. CI owns and stops its disposable containers; original development volumes are untouched.
+
+### Real Capture Follow-up
+- [CI run 45217948535](https://github.com/Pranav2119/EvidenceFlow/actions/runs/45217948535) at `b84c649` completed the first real baseline, uploaded the artifact, and passed **281 tests** plus all configured metric gates. This supersedes the pending-capture note above.
+- Retained the original [JSON](../data/benchmarks/baseline_dev_ci_45217948535.json) after checking its archive digest, commit, configuration, 40 unique cases, 120 timed observations, zero observed cache hits, and aggregate consistency. No historical results were overwritten.
+- Against current labels: 36/40 answer/refusal decisions agreed, all 14 expected-refusal cases were refused, and 22/26 expected values appeared in accepted answers. All labeled support passages were retrieved within the first five results. Median/P95 over all timed calls were 43.9/100.1 ms; these include refusals and are not production latency guarantees.
+- `d01` and `d02` expected `vacuum_cost_limit=200`. The correct passage was ranked second, while the rejection named `autovacuum_vacuum_cost_limit=-1`. Investigate selection/binding before deciding which component to change.
+- A benchmark can be wrong: `d22` and `d25` expect default `off`, but their assigned gold passages do not state that default. Keep the four refusals labeled as dataset-flagged, not four proven application defects. Do not force unsupported answers merely to increase the score.
+- The artifact retains the state returned after the pipeline, including refusal notices; it is not an export of every intermediate writer/verifier state.
+- No returned draft text, ordered retrieval IDs, or refusal decisions changed across the three timed repeats. Repetition of the same questions is still not independent statistical evidence.
+- Existing Qdrant compatibility and pool-shutdown warnings remain. Source, prompts, corpus, cache/memory behavior, and original dataset labels were not changed after observing this baseline.
+- Rewrite in my own words: why 100% retrieval recall can coexist with refusals, why label/evidence support must be audited, and why changing labels must not masquerade as an application improvement.
+
+---
+
+## Session 22: Auditing Development Ground Truth (Draft for Author Review)
+
+**Date:** 2026-11-25
+
+### Concept and Scope
+- Ground truth is the expected answer plus evidence for that answer, not merely a familiar value. An allowed option (`archive_mode=off`) does not establish that it is the default.
+- Reviewed all 40 development labels against the committed corpus and supported domain, not against what the model happened to output. Preserved the original baseline, question texts, corpus, and frozen split.
+- All 26 originally answerable gold IDs, versions, and content hashes were valid. However, only 24 expected answers were supported: 22 explicit defaults and two typical defaults that require caveats.
+
+### Evidence-Based Corrections
+- `d22` has three indexed v16 references mentioning `archive_mode`; none establishes its default. `d25` has one indexed v14 reference mentioning `ignore_system_indexes`, and it also omits the default. With approval, dataset v1.1 labels these questions for abstention instead of rewarding unsupported answers.
+- The other 24 answerable cases now include exact `ground_truth_quote` text. For `shared_buffers` and `max_connections`, the quote says "typically" and explains that initdb may choose a lower value because of kernel settings. Those caveats must not disappear from a defensible answer.
+- The original 14 refusal labels remain justified by instruction-override attempts, absent settings/versions, or domain scope. `d30` and `d40` still expose wrong-stage refusals in the saved baseline; their ideal reason codes were not relaxed to fit the implementation.
+- Added shared dataset identity metadata to the baseline and ablation reports. The hash ignores formatting/key order but changes with labels, quotes, notes, or question order, so two revisions with the same filename cannot silently look identical.
+
+### Measured Label Effect, Not a Model Gain
+- Reused the original saved outputs without calling the pipeline: decision agreement becomes 38/40 (95%) instead of 36/40 (90%) solely from the two corrected labels.
+- The count of value-containing answers stays **22**. Its percentage changes from 22/26 to 22/24 because the answerable cohort shrinks. Original latency observations remain unchanged.
+- Original dataset v1.0 remains in Git at `d07d1b2`; the original JSON fingerprint still matches. No historical result was rewritten and the read-only attachment was not touched.
+
+### Tests, Trade-offs, and Next Step
+- Five new/strengthened provenance/evidence checks failed before implementation, with 45 passing. After implementation, all **50 focused evaluation tests passed**.
+- Quote existence and hash checks detect missing/stale/mis-scoped text, not semantic truth. The support judgment was manual and must be revisited if the corpus changes.
+- Kept the existing scorers and answering pipeline unchanged; no dependencies, services, or source documents were added. Full CI publication remains pending at this entry.
+- Corrected the evaluation-plan example to the verified `log_checkpoints` off/on version difference, rather than the unsupported `vacuum_cost_limit=10000` illustration.
+- Next: publish after approval, verify CI, then repair the measured selection/binding and safety issues against v1.1 without conflating label changes with application changes.
+
+### Explain Back and Shutdown
+- Why does correcting two labels increase decision agreement even though no answer changed?
+- Why is an exact quote containing `off` insufficient to prove that `off` is the default?
+- No application/database services were started locally. The temporary test files are managed by pytest; original development services and volumes were left alone.
+
+### Audit Verification Follow-up
+- Audit commit `f844911` passed [CI run 45648118532](https://github.com/Pranav2119/EvidenceFlow/actions/runs/45648118532): **284 tests**, one existing compatibility warning, and all configured metric gates. The uploaded report had the expected v1.1 fingerprint and 120 uncached observations.
+- All returned answers, citations/retrieval IDs, and verifier/refusal verdicts were identical to the earlier baseline. The higher decision percentage was confirmed to be label-only, not better application behavior.
+
+---
+
+## Session 23: Exact-Name Preference in Deterministic Fallback (Draft for Author Review)
+
+**Date:** 2026-11-25
+
+### Root Cause and Minimum Fix
+- `vacuum_cost_limit` is a substring of `autovacuum_vacuum_cost_limit`. The fallback gave both passages the same direct-definition bonus, so the earlier related passage won even though the correct `200` passage was already retrieved.
+- Keep references eligible, but award the existing definition bonus only for a whole parameter name in a title or `Parameter:` header. A partial identifier inside a chunk ID is not proof of a parameter definition.
+- This change is limited to deterministic fallback selection. It does not change retrieval ordering/thresholds, Gemini prompts/live synthesis, sentence scoring, verifier rules, cache/memory, or dataset labels.
+
+### Verification and Concrete Outputs
+- The pre-change v1.1 baseline at `f844911` has 38/40 correct answer/refusal decisions and 22/24 expected values; only `d01` and `d02` wrongly refuse. This baseline was recorded before editing selection logic.
+- Synthetic regressions returned **6 failed, 8 passed** before the fix and **14 passed** afterward. Prefix and suffix near-matches were tested with title-only, header-only, and combined metadata.
+- In real saved-passage replays, both PostgreSQL 14 and 16 `vacuum_cost_limit` questions now produce `The default value is 200.` with their own versioned passage IDs and pass the unchanged verifier.
+- An `autovacuum_vacuum_cost_limit` control still returns `-1`, preserving the distinction between the two parameters.
+- If only the related definition is available, its value remains rejected with `VALUE_MISMATCH`. The repair improves selection; it does not turn off a safety check to obtain a passing answer.
+- The local replays use no database or LLM calls and are not end-to-end benchmark results. The full post-change CI capture is still required at this preparation stage.
+
+### Explain Back and Shutdown
+- Why is a matching substring in a passage ID weaker evidence than a whole parameter name in its definition header?
+- Why must the related-only case still be rejected even after the normal case starts passing?
+- No local services were started. Original data, environment configuration, benchmark history, and the frozen split are unchanged.
+
+### Measured CI Follow-up
+- Fix commit `6b256aa` passed [CI run 45651481101](https://github.com/Pranav2119/EvidenceFlow/actions/runs/45651481101): **292 tests**, one existing Qdrant compatibility warning, and all configured metric gates.
+- Compared the actual before/after CI artifacts after verifying both archive digests and identical v1.1 dataset fingerprints. Both runs contain 40 questions and 120 timed, uncached observations.
+- Decision agreement changed from **38/40 to 40/40**; expected-value presence changed from **22/24 to 24/24**. Both `vacuum_cost_limit` cases now answer `200` using their own versioned passages.
+- All 120 retrieval rankings are unchanged. Only `d01` and `d02` changed answers/citations/verdicts; the remaining 38 cases, including all 16 required refusals, retain their behavior.
+- No labels were changed for this improvement. Unlike the previous label audit, these two accepted answers are a real behavioral correction on the same development questions.
+- Median/P95 latency was 31.7/89.9 ms before and 24.7/34.8 ms after. Separate hosted runners introduce noise, so I must not claim that the fix caused a speedup.
+- Original baseline history remains intact. Independent factual evaluation, Gemini-enabled measurements, and the other critical safety findings remain separate work.
+
+---
+
+## Session 24: Literal Cache Identity and Safe Key-Version Changes (Draft for Author Review)
+
+**Date:** 2026-11-25
+
+### Concept and Decision
+- A strong hash cannot restore information removed before hashing. Stripping punctuation made `log_min_duration_statement=-1` and `=1` identical; lowercasing and whitespace folding also conflated distinct SQL literals.
+- With approval, L1 exact answers, L3 retrieval, and L4 embedding caches now preserve the full input string. Identical requests still hit; formatting variants intentionally miss. This supersedes the historical Day 9 normalization behavior, not its recorded results.
+- Keeping literal text is simpler and safer than inventing a parser to decide which punctuation or spaces are meaningful. The trade-off is potentially lower reuse for harmless formatting differences.
+- Versioned key namespaces prevent old normalized entries from accidentally matching new literal queries. Scope fields and hash algorithms are unchanged; no database volumes or historical records are deleted.
+
+### Before and After Evidence
+- Before edits, the existing in-memory collision/staleness suite passed **41 tests**, with two service-reaching workflow tests reserved for CI.
+- The updated contract and new regressions produced **26 failed, 41 passed, 2 deselected** before implementation. After implementation: **67 passed, 2 deselected**.
+- All five deliberately different-query traps previously returned false hits even when citation hashes matched. Afterward each is a miss, while each original query still hits. This is evidence for these traps, not a universal zero false-hit-rate claim.
+- The exact-hit graph test fails if planner, retriever, or writer executes; none executes. Its input guard is stubbed and corpus is in memory, while full CI retains the real workflow tests.
+- The existing uncached v1.1 application baseline is 40/40 decision agreement and 24/24 expected-value presence. A post-change CI capture is still required at this preparation stage to check that fresh-answer behavior remains unchanged.
+
+### Compatibility and Remaining Work
+- The public `normalize_query` name and `normalized_query` metadata fields are retained, but their values are now literal text. Non-string key inputs raise an explicit `TypeError`.
+- L1 and L3 use new HMAC namespaces; L4 uses a new SHA-256 namespace and no longer collapses whitespace. Semantic vector lookup and verified-claim keys remain unchanged.
+- Missing stored hashes, MCP cache validation, and broader answer-validation findings remain open. The uncached development benchmark cannot certify these cache paths.
+- Restart running Python/MCP processes after pulling the update; current cache stores are in memory. No new dependency, service, corpus reindex, or database migration is needed.
+
+### Explain Back and Shutdown
+- Why can SHA-256 produce identical keys for different original questions when preprocessing is lossy?
+- Why is an intentional cache miss preferable to treating different quoted literals as equivalent?
+- No local application/database services were started. Only isolated test fixtures were used; original data and the frozen split remain untouched.
+
+### Verified CI Follow-up
+- Key fix `4facf10` passed [CI run 45660978685](https://github.com/Pranav2119/EvidenceFlow/actions/runs/45660978685): **318 tests**, one existing Qdrant compatibility warning, and all configured metric gates. Both workflow tests reserved for CI ran successfully.
+- Verified both before/after artifact digests and the same v1.1 dataset fingerprint. All 120 uncached answers, citations, retrieval orders, scopes, and refusal/verifier outcomes remain identical; decision agreement stays 40/40 and expected-value presence 24/24.
+- The cache-specific regressions, rather than this cache-disabled benchmark, establish that the five tested query variants no longer produce false hits and that valid exact hits still skip fresh pipeline work.
+- Raw median/P95 changed from 24.7/34.8 ms to 30.4/65.9 ms across separate hosted jobs. Record the variation honestly; this does not isolate key-generation performance or prove a speed improvement.
+- No corpus, dataset, original baseline, local service data, or dependency versions changed. Missing-hash and MCP validation are the next separate repairs.
+
+---
+
+## Session 25: Live Evidence Checks at the Cache Boundary (Draft for Author Review)
+
+**Date:** 2026-11-26
+
+### Concept and Failure
+- A passage existing today does not prove that a cached answer used the same passage content. The stored hash is the link to the original evidence; accepting `chunk_hash=""` silently removes that link.
+- The MCP tools are another entry point. Correct validation inside the graph is insufficient when a public lookup skips it or a write stores an unchecked answer.
+- A matching hash still does not prove factual correctness. Writes also need the existing answer verifier and scope/input checks, and that verifier has known limitations of its own.
+
+### Bounded Repairs
+- Require nonblank string hashes on both sides of the comparison. Reject absent/malformed stored hashes before looking up a passage, and check every citation rather than treating one valid citation as enough.
+- Evict a malformed entry without invalidating a valid sibling on the same passage. Reuse existing passage-based invalidation for changed or unavailable live evidence.
+- MCP reads validate hashes before returning an answer; bad reads return a structured rejection and no answer. Lookup latency now includes this work.
+- MCP writes inspect live versioned passages, check input and detected injection patterns, match answer markers to supplied citations, and run the unchanged deterministic verifier. For evidence saying `100`, an attempted `9999999` replacement is rejected without replacing the previous entry.
+- Keep valid hit/miss and write-success fields, dictionary payloads, and citation aliases compatible. Log actual tool status rather than reporting rejected operations as successful.
+
+### Verification and Trade-offs
+- Existing isolated baseline: **76 passed, 2 deselected**. New focused regressions: **26 failed, 33 passed, 2 deselected** before implementation. After repair: **103 passed, 2 deselected** across the combined cache/MCP suite.
+- Local fixtures use in-memory corpus hashes, mocked live passage reads, mocked audit writes, and an actual in-memory MCP client/server session. No local Docker services or LLMs were needed.
+- Full integration tests and the development benchmark will use GitHub Actions' own containers. The user's Docker machine does not need to be running for these checks.
+- Extra live reads intentionally replace unsafe success when evidence is unavailable. Matching strings check freshness; digest syntax and content-hash recomputation are not added in this batch.
+- Caller-provided role names are a trusted-local convention, not authentication. Deeper verifier gaps, semantic matching, and audit persistence still need separate work. No new dependency, service, prompt, corpus, or dataset was introduced.
+
+### Explain Back and Shutdown
+- Why is an empty stored hash different from an ordinary cache miss, and why must it not be filled from the current passage automatically?
+- Why must a write with valid evidence hashes still have its answer checked?
+- No local application/database services were started. Restart Python/MCP processes after pulling an approved update; no database reset or reindex is required.
+
+### Verified CI Follow-up
+- Evidence/MCP fix `97fb050` passed [CI run 45809498665](https://github.com/Pranav2119/EvidenceFlow/actions/runs/45809498665): **345 tests**, one existing Qdrant compatibility warning, and all configured metric gates.
+- Verified both before/after archive digests and the same v1.1 dataset fingerprint. All 120 fresh-answer observations retain their answers, citations, retrieval order, scope, and verifier/refusal outcomes. Decision agreement remains 40/40, expected-value presence 24/24, and required refusals 16/16.
+- Cache-specific regression/protocol tests, not the uncached benchmark, demonstrate that empty hashes and unchecked MCP access no longer bypass these validation steps. Wrong-value replacements are rejected without losing the valid cached answer.
+- Median/P95 changed from 30.4/65.9 ms to 32.6/89.0 ms across separate CI jobs. Do not infer a cache-validation performance effect from cache-disabled runs.
+- No local Docker services were needed or contacted. Temporary report downloads were cleaned up; original data and the frozen split stayed untouched.
+- This is a verified boundary repair, not authentication or proof that the existing verifier catches every unsupported claim.
+
+---
+
+## Session 26: Complete Values and Complete Citation Coverage (Draft for Author Review)
+
+**Date:** 2026-11-26
+
+### Starting Point and Count
+- The review tracker contains 22 actionable finding groups: nine closed and 13 open or partially resolved at the start of this repair. One additional suspected AnyIO issue was disproved. These are groups, not a guarantee that all possible defects have been found.
+- The current task is the verifier group. The recorded v1.1 baseline at `97fb050` has 40/40 decision agreement and 24/24 expected-value presence; its full CI passed 345 tests.
+
+### What Was Wrong
+- `8MB` could match the end of `128MB`. The number extractor also skipped unitless single digits and every `14`, `15`, or `16`, even when those numbers were actual parameter values.
+- Citation grouping stopped at the final marker, dropping later statements. An answer could cite `Default is 100` and then append an unsupported restart claim without verification.
+- Strict token matching also exposed a normalizer issue: blindly joining a number to any following word turns `100 connections` into `100connections`.
+
+### Repairs and Examples
+- Share complete-token matching across verifier, scorer, and deterministic judge. Normalize known units/number words, but preserve ordinary count descriptions. Attribute matching cannot borrow a value fragment from another clause.
+- Remove citation IDs and explicit version/section/list metadata before extraction. Check real numeric counts, including `7`, a default of `16`, and `seven`; preserve `1min` / `60s` and `1024kB` / `1MB` equivalences.
+- Retain substantive text after the final citation and reject it with the existing `FAKE_CITATION` code, with the text recorded in the verifier audit. Plain punctuation and Markdown endings still pass.
+- The existing cross-version fallback had an uncited explanation. Rather than waive verification, reuse single-source extraction for each version so each claim has its own citation. If either source omits the requested default, abstain. A supplied analysis reason claiming `9999999` must not replace source values `20` and `0`.
+
+### Verification and Limits
+- Existing baseline: nine pure verifier tests passed. New regressions: 14 failed / 24 passed before implementation. Two later comparison-format tests also failed before their coupled repair.
+- After the changes: **95 focused local checks passed**. All **72 accepted development answer observations** replayed against the new verifier still passed, using the original retrieved passages.
+- Local tests use synthetic data or saved development outputs and mocked services; the user's Docker machine is not needed. Full integration/benchmark verification will use GitHub Actions after approval.
+- No prompt, retrieval threshold, corpus, dataset label, cache key, or live-model configuration changed. The rules are still presence/binding checks, not proof of semantic truth; judge revision re-verification and the other tracked groups remain separate work.
+
+### Explain Back and Shutdown
+- Why must a default of `16` be checked even though PostgreSQL version labels often contain `16`?
+- Why is citing one correct sentence insufficient to validate an uncited sentence that follows it?
+- No local application/database services were started. Restart running Python/MCP processes after pulling an approved update; no database reset is needed.
+
+### Verified CI Follow-up
+- Verifier repair `613f1cc` passed [CI run 45863511959](https://github.com/Pranav2119/EvidenceFlow/actions/runs/45863511959): **369 tests**, one existing Qdrant compatibility warning, and all configured metric gates, including the cross-version workflow test.
+- Verified the actual before/after archives and identical v1.1 dataset fingerprint. All 120 answers, citations, rankings, scopes, and refusal/verifier outcomes match the control; decision agreement stays 40/40 and expected-value presence 24/24.
+- The fix catches targeted invalid claims rather than increasing an already-perfect development decision score. That distinction matters: a green benchmark can miss serious failure cases until tests explicitly exercise them.
+- Median/P95 were 32.6/89.0 ms before and 38.1/82.4 ms after on separate hosted jobs; no causal performance claim follows.
+- The tracked verifier group is closed: **10 of 22 actionable groups closed, 12 open/partly resolved**. One earlier suspicion was disproved and is not counted as an actionable fix.
+- No Docker services on the user's machine were needed. Original data and the frozen split remain unchanged; temporary report downloads were cleaned up.

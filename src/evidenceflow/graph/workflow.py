@@ -92,15 +92,19 @@ def route_after_verifier(state: EvidenceFlowState) -> str:
     If passed, checks if selective L2 Judge should be invoked for contested/cross-version claims."""
     if not state.l1_passed or state.is_abstained:
         return "abstention"
+    if state.l2_invoked:
+        return END
     if should_invoke_l2_judge(state):
         return "judge"
     return END
 
 
 def route_after_judge(state: EvidenceFlowState) -> str:
-    """Routes to abstention if L2 Judge rejected the answer; otherwise END."""
+    """Routes to abstention if L2 Judge rejected, verifier if revised, otherwise END."""
     if not state.l2_passed or state.is_abstained:
         return "abstention"
+    if state.l2_verdict == "REVISED":
+        return "verifier"
     return END
 
 
@@ -190,7 +194,7 @@ def create_evidenceflow_graph(
     builder.add_conditional_edges(
         "judge",
         route_after_judge,
-        {"abstention": "abstention", END: END},
+        {"abstention": "abstention", "verifier": "verifier", END: END},
     )
     builder.add_edge("abstention", END)
 

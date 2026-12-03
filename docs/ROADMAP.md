@@ -24,6 +24,8 @@ Every Day/Task strictly follows this 3-phase cadence:
 
 ## Build Tiers Overview
 
+> Checked historical milestones record implementation progress, not current certification of every capability or benchmark claim. The correctness review below takes precedence for readiness.
+
 ### Tier 1: Measure First (Baseline Pipeline & Corpus Ingestion)
 - [x] Day 0: Tooling installs (pinned uv/Python, Docker Compose, Git init, .env validation)
 - [x] Day 1: Versioned PostgreSQL Documentation parser & chunker with SHA-256 hashes
@@ -49,3 +51,30 @@ Every Day/Task strictly follows this 3-phase cadence:
 - [x] Day 16: Benchmark comparison: EvidenceFlow vs. pgvector + full-text vs. recursive SQL
 - [x] Day 17: External API FastMCP server with rate-limiting & schema validation
 - [x] Day 18: CI regression test gate (preventing recall/groundedness regressions) & release packaging
+
+### CI Reproducibility Follow-up (2026-11-23)
+- [x] Configure image-compatible health checks, frozen dependency installation, committed-corpus indexing, and Neo4j schema initialization before CI tests.
+- [x] Validate the frozen Windows environment and collect all 248 tests without changing application logic or dependency versions.
+- [x] Verify container startup, dependency installation, and PostgreSQL migrations in GitHub Actions; add bounded model preparation and caching after observing Hugging Face download rate limits.
+- [x] Complete a passing Docker-backed CI run: [run 45172813930](https://github.com/Pranav2119/EvidenceFlow/actions/runs/45172813930), commit `aa83738`, passed 249 tests and all configured metric gates, with one warning. No tests or quality thresholds were weakened.
+
+### Interview-Readiness Correctness Review (2026-11-23)
+- [x] Repair the equal-defaults/changed-options comparison and verify seven focused regression cases locally.
+- [x] Verify the comparison repair in the full GitHub CI suite, keeping all integration tests and metric gates enabled.
+- [x] Repair evaluator value matching, scalar/list scoring, uncached baseline controls, and unsupported statistical-success reporting; verify 41 focused local tests.
+- [x] Publish the evaluator repair as `cb4c996` and verify [CI run 45192610092](https://github.com/Pranav2119/EvidenceFlow/actions/runs/45192610092): 275 tests and all configured metric gates passed.
+- [x] Prepare development-only CI capture with per-repeat evidence records, observed-cache-hit rejection, honest metric labels, and failure-safe temporary settings; verify 47 focused local tests.
+- [ ] Publish and verify remaining repair batches in full CI after approval.
+- [x] Record the first fresh offline development baseline before RAG behavior changes: [run 45217948535](https://github.com/Pranav2119/EvidenceFlow/actions/runs/45217948535), 40 cases / 120 timed observations, with the original JSON retained and 281 full-suite tests passing.
+- [x] Audit all 40 development labels against indexed evidence/scope; revise to v1.1 with 24 supported answers and 16 refusals, preserving queries and the v1.0 baseline. Record exact support quotes, qualified defaults, and the label-only rescore; 50 focused tests pass locally.
+- [x] Verify the v1.1 label/provenance patch in [CI run 45648118532](https://github.com/Pranav2119/EvidenceFlow/actions/runs/45648118532): 284 tests and all metric gates passed; the artifact's dataset fingerprint and all 120 observations were checked. Label corrections do not establish application improvement.
+- [x] Reproduce and repair deterministic fallback's overlapping-name definition bonus; 14 focused tests pass, and saved-passage replays verify `vacuum_cost_limit=200` without changing the verifier.
+- [x] Verify the fallback repair in [CI run 45651481101](https://github.com/Pranav2119/EvidenceFlow/actions/runs/45651481101): 292 tests and all metric gates passed. Same-v1.1 comparison fixes only `d01`/`d02`; all retrieval rankings and other 38 case outputs are unchanged. Decision agreement is 40/40 on this development set, not universal factual accuracy.
+- [x] Repair lossy L1/L3/L4 key identity with approved literal-text semantics and v2 namespaces. Verify 67 focused local checks, including meaningful-query collisions, legacy-key isolation, staleness, and exact-hit routing without fresh pipeline work.
+- [x] Verify key repair `4facf10` in [CI run 45660978685](https://github.com/Pranav2119/EvidenceFlow/actions/runs/45660978685): 318 tests and all gates passed. All 120 uncached development observations retain their answers/evidence/verdicts; missing-hash and MCP validation remain separate open findings.
+- [x] Repair missing/invalid hash acceptance and MCP validation bypasses; check live evidence and existing guard/verifier results before MCP writes, reject/evict bad reads, and log rejection status. 103 focused local tests pass.
+- [x] Verify evidence/MCP repair `97fb050` in [CI run 45809498665](https://github.com/Pranav2119/EvidenceFlow/actions/runs/45809498665): 345 tests and all gates passed; all 120 uncached development answers/evidence/verdicts remain unchanged. Caller authentication, deeper verifier gaps, and semantic-cache safety remain separate findings.
+- [x] Repair partial-value matching, ignored numeric counts, and uncited trailing text; align deterministic-judge/scorer matching and per-version fallback citations. 95 focused local tests pass; all 72 saved accepted development answers still pass verification.
+- [x] Verify value/citation repair `613f1cc` in [CI run 45863511959](https://github.com/Pranav2119/EvidenceFlow/actions/runs/45863511959): 369 tests and all gates passed, with all 120 development outcomes unchanged. The confirmed verifier finding is closed; semantic correctness and the remaining groups are not certified.
+- [ ] Resolve remaining evaluation-methodology limitations before resume quality/performance claims; establish a separately controlled Gemini-enabled baseline before prompt or generation changes.
+- [ ] Resolve the remaining critical citation, cache, version-state, and evaluation findings before claiming overall interview readiness.

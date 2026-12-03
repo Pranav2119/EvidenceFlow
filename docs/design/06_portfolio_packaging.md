@@ -6,6 +6,9 @@ This document specifies the complete portfolio presentation strategy for **Evide
 3. **2-Minute High-Impact Demo Script** (for hiring managers and technical screens).
 4. **Top 10 Interview Questions & Deep Answer Outlines** (to defend every design choice under tough interrogation).
 
+> [!IMPORTANT]
+> **Readiness-Review Alignment Notice:** This file is a Stage 6 design-phase template written before the readiness review. Do **not** present the template's `0.00%` false-hit rate, non-inferiority claim, or historical Tier 1/2/3 ablation numbers in [experiments.md](../experiments.md#L5) as current certified metrics. Current verified framing must reflect [README.md](../../README.md#L11-L12) and [ROADMAP.md](../ROADMAP.md#L78-L80): an evaluation-driven AI systems prototype under readiness review (**10 of 22 actionable finding groups closed, 12 open or partially resolved**), with **369 CI tests** passing at commit `613f1cc` ([CI run 45863511959](https://github.com/Pranav2119/EvidenceFlow/actions/runs/45863511959)) and **40/40 decision agreement / 24/24 expected-value presence / 16/16 expected refusals** on the v1.1 uncached offline development capture (Gemini, memory, cache, and checkpointing disabled). The separately controlled Gemini-ON baseline and frozen 20-question test split remain pending.
+
 ---
 
 ## 1. Production README Outline

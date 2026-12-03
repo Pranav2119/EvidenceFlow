@@ -5,6 +5,7 @@ and cross-version invalidation mechanisms.
 """
 
 from collections import OrderedDict
+import re
 import threading
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
@@ -27,6 +28,21 @@ from evidenceflow.cache.models import (
     SemanticCacheEntry,
     VerifiedClaimEntry,
 )
+
+
+def _extract_semantic_guard_tokens(text: str) -> Tuple[set[str], set[str]]:
+    """Extracts snake_case parameter identifiers and numeric/unit tokens for L2 collision prevention."""
+    lowered = text.lower()
+    params = set(re.findall(r"\b[a-z][a-z0-9_]*_[a-z0-9_]+\b", lowered))
+    numbers = set(re.findall(r"(?<![\w.+-])\d+(?:\.\d+)?[a-z]*(?![\w+-])", lowered))
+    return params, numbers
+
+
+def _semantic_query_compatible(incoming_query: str, cached_query: str) -> bool:
+    """Rejects L2 semantic hits that mention different parameter names or numeric/version tokens."""
+    in_params, in_nums = _extract_semantic_guard_tokens(incoming_query)
+    cached_params, cached_nums = _extract_semantic_guard_tokens(cached_query)
+    return in_params == cached_params and in_nums == cached_nums
 
 
 def _cosine_similarity(vec_a: Sequence[float], vec_b: Sequence[float]) -> float:
@@ -164,6 +180,7 @@ class ScopedCacheManager:
                 config_version=cfg_v,
                 guardrail_version=grd_v,
                 intent=intent,
+                query=query,
             )
             if l2_match is not None:
                 l2_entry, score = l2_match
@@ -273,6 +290,7 @@ class ScopedCacheManager:
         guardrail_version: Optional[str] = None,
         intent: str = "query",
         threshold: Optional[float] = None,
+        query: Optional[str] = None,
     ) -> Optional[Tuple[SemanticCacheEntry, float]]:
         """
         Searches Layer 2 semantic cache for closest vector with matching version scope.
@@ -301,15 +319,18 @@ class ScopedCacheManager:
 
         with self._lock:
             for entry in self._l2_semantic:
-                # 1. Metadata filter: Version scope must overlap
+                # 1. Metadata filter: Version scope must match exactly
                 entry_versions = set(entry.target_versions)
-                if not (v_filter & entry_versions or "any" in v_filter or "any" in entry_versions):
+                if v_filter != entry_versions:
                     continue
                 # 2. Config & guardrail filter: Must match runtime
                 if entry.config_version != cfg_v or entry.guardrail_version != grd_v:
                     continue
                 # 3. Intent filter
                 if entry.intent != intent:
+                    continue
+                # 4. Identifier & numeric guard when query text is provided
+                if query is not None and not _semantic_query_compatible(query, entry.query):
                     continue
 
                 # 4. Vector cosine similarity
