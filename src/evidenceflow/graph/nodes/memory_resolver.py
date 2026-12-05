@@ -63,6 +63,7 @@ def memory_resolver_node(state: EvidenceFlowState) -> Dict[str, Any]:
             resolution.get("latency_ms", 0.0),
         )
         return {
+            "original_query": query,
             "query": resolution["rewritten_query"],
             "target_version": resolution["target_version"],
             "prior_version": resolution.get("prior_version"),

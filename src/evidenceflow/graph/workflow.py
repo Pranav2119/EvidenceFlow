@@ -15,6 +15,7 @@ import psycopg
 from langgraph.checkpoint.postgres import PostgresSaver
 from langgraph.graph import StateGraph, START, END
 
+from evidenceflow.config import get_settings
 from evidenceflow.state import EvidenceFlowState, Citation
 from evidenceflow.guardrails.input_guardrail import input_guardrail_node
 from evidenceflow.graph.nodes import (
@@ -30,14 +31,22 @@ from evidenceflow.graph.nodes import (
     cache_gatekeeper_node,
     get_cache_manager,
 )
+from evidenceflow.graph.nodes.planner import extract_versions
+from evidenceflow.graph.router import route_structured_fast_path
 from evidenceflow.cache.models import CachedCitation
 from evidenceflow.graph.audit_wrapper import audit_node_wrapper
+from evidenceflow.storage.fact_repository import FactRepository, PostgresFactRepository
+from evidenceflow.storage.finalize import (
+    DurabilityPolicy,
+    PostgresFinalizationBackend,
+    finalize_turn_execution,
+)
 from evidenceflow.storage.ledger import (
     get_postgres_connection_string,
     record_turn as pg_record_turn,
     record_step,
-    get_next_step_number,
 )
+from evidenceflow.storage.qdrant_client import get_evidence_qdrant_client
 from evidenceflow.memory.graph_client import (
     record_turn as neo4j_record_turn,
     extract_explicit_setting,
@@ -46,8 +55,117 @@ from evidenceflow.memory.graph_client import (
 
 logger = logging.getLogger(__name__)
 
-# Cached compiled graph singletons keyed by (enable_memory, enable_cache)
-_compiled_apps: Dict[Tuple[bool, bool], Any] = {}
+# Cached compiled graph singletons keyed by (enable_memory, enable_cache, enable_structured_fast_path)
+_compiled_apps: Dict[Tuple[bool, bool, bool], Any] = {}
+_fact_repo_override: Optional[FactRepository] = None
+_corpus_revision_cache: Optional[str] = None
+_corpus_manifest_cache: Optional[Any] = None
+
+
+def set_fact_repository(repo: Optional[FactRepository], corpus_revision: Optional[str] = None, manifest: Optional[Any] = None) -> None:
+    """Overrides the structured fact repository and optional corpus revision/manifest for testing."""
+    global _fact_repo_override, _corpus_revision_cache, _corpus_manifest_cache
+    _fact_repo_override = repo
+    if corpus_revision is not None:
+        _corpus_revision_cache = corpus_revision
+    if manifest is not None:
+        _corpus_manifest_cache = manifest
+
+
+def _get_fact_repo_and_revision() -> Tuple[FactRepository, str, Optional[Any]]:
+    global _corpus_revision_cache, _corpus_manifest_cache
+    repo = _fact_repo_override or PostgresFactRepository()
+    if _corpus_revision_cache is None:
+        import json
+        from pathlib import Path
+        from evidenceflow.ingestion.manifest import build_manifest_from_chunks
+
+        chunks_file = Path("data/processed/chunks.jsonl")
+        if chunks_file.exists():
+            chunks = [json.loads(line) for line in chunks_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+            _corpus_manifest_cache = build_manifest_from_chunks(chunks)
+            _corpus_revision_cache = _corpus_manifest_cache.corpus_revision
+        else:
+            _corpus_revision_cache = "default"
+    return repo, _corpus_revision_cache, _corpus_manifest_cache
+
+
+def structured_router_node(state: EvidenceFlowState) -> Dict[str, Any]:
+    """
+    Attempts reviewed structured-fact fast-path routing before Planner/Retriever/LLM.
+    When matched, resolves exact cited passages so Verifier still enforces full L1/L1.5 checks.
+    """
+    existing_audit = list(state.audit_trail)
+    query = state.query
+    settings = get_settings()
+    if not getattr(settings, "ENABLE_STRUCTURED_FAST_PATH", False):
+        return {"route_source": "rag"}
+
+    try:
+        param_names = extract_all_explicit_settings(query)
+        if not param_names:
+            import re as _re
+            m_p = _re.findall(r"\b[a-z][a-z0-9]*_[a-z0-9_]+\b", query.lower())
+            param_names = m_p
+        if len(param_names) != 1:
+            return {"route_source": "rag"}
+
+        target_v, prior_v = extract_versions(query, state.target_version)
+        versions = [v for v in (prior_v, target_v) if v in {"14", "15", "16"}]
+        if not versions:
+            versions = [state.target_version] if state.target_version in {"14", "15", "16"} else ["16"]
+
+        repo, rev, manifest = _get_fact_repo_and_revision()
+        route_res = route_structured_fast_path(
+            query=query,
+            parameter_name=param_names[0],
+            target_versions=versions,  # type: ignore[arg-type]
+            corpus_revision=rev,
+            fact_repo=repo,
+            manifest=manifest,
+        )
+        if route_res is None or route_res.candidate is None:
+            return {"route_source": "rag"}
+
+        cand = route_res.candidate
+        qdrant = get_evidence_qdrant_client()
+        passages = []
+        for cid in dict.fromkeys(cand.citation_ids):
+            p = qdrant.get_passage(cid)
+            if not p:
+                return {"route_source": "rag"}
+            passages.append(p)
+
+        passage_by_id = {p["chunk_id"]: p for p in passages}
+        citations = [
+            Citation(
+                chunk_id=cid,
+                doc_name=passage_by_id[cid].get("doc_name", "unknown"),
+                section=passage_by_id[cid].get("section", "unknown"),
+                quote=passage_by_id[cid].get("title", ""),
+                is_verified=False,
+                chunk_hash=passage_by_id[cid].get("sha256"),
+            )
+            for cid in dict.fromkeys(cand.citation_ids)
+        ]
+
+        return {
+            "route_source": cand.source,
+            "target_version": target_v,
+            "prior_version": prior_v,
+            "retrieved_passages": passages,
+            "draft_answer": cand.answer,
+            "citations": citations,
+            "audit_trail": existing_audit + [{
+                "node": "structured_router",
+                "action": f"fast_path_{cand.source}",
+                "intent": cand.intent,
+                "citations_count": len(citations),
+            }],
+        }
+    except Exception as exc:
+        logger.warning("Structured fast-path router skipped due to error (%s); falling back to RAG.", exc)
+        return {"route_source": "rag"}
 
 
 # --- Conditional Routing Functions ---
@@ -77,6 +195,27 @@ def route_after_cache_gatekeeper(state: EvidenceFlowState) -> str:
     """Routes directly to END if cache hit was deterministically validated; otherwise proceeds to planner."""
     if state.cache_hit:
         return END
+    return "planner"
+
+
+def route_after_cache_gatekeeper_fast_path(state: EvidenceFlowState) -> str:
+    """Routes directly to END on cache hit; otherwise structured_router."""
+    if state.cache_hit:
+        return END
+    return "structured_router"
+
+
+def route_after_input_guardrail_fast_path(state: EvidenceFlowState) -> str:
+    """Routes directly to structured_router when cache is disabled and fast path is enabled."""
+    if state.is_abstained:
+        return "abstention"
+    return "structured_router"
+
+
+def route_after_structured_router(state: EvidenceFlowState) -> str:
+    """Routes to verifier when structured fast path resolved a candidate; otherwise planner."""
+    if state.route_source in {"structured", "compare"} and state.draft_answer:
+        return "verifier"
     return "planner"
 
 
@@ -113,12 +252,18 @@ def create_evidenceflow_graph(
     enable_audit: bool = True,
     enable_memory: bool = False,
     enable_cache: bool = True,
+    enable_structured_fast_path: Optional[bool] = None,
 ):
     """
     Constructs and compiles the EvidenceFlow StateGraph with conditional abstention routes,
     optional transparent audit ledger wrappers, optional memory resolver, optional cache gatekeeper,
-    contradiction analyst for cross-version reasoning, and optional persistent checkpointer.
+    optional structured fast-path router, contradiction analyst, and optional persistent checkpointer.
     """
+    use_fast_path = (
+        bool(getattr(get_settings(), "ENABLE_STRUCTURED_FAST_PATH", False))
+        if enable_structured_fast_path is None
+        else enable_structured_fast_path
+    )
     builder = StateGraph(EvidenceFlowState)
 
     # 1. Register Nodes
@@ -128,6 +273,8 @@ def create_evidenceflow_graph(
         builder.add_node("input_guardrail", audit_node_wrapper(input_guardrail_node, "input_guardrail"))
         if enable_cache:
             builder.add_node("cache_gatekeeper", audit_node_wrapper(cache_gatekeeper_node, "cache_gatekeeper"))
+        if use_fast_path:
+            builder.add_node("structured_router", audit_node_wrapper(structured_router_node, "structured_router"))
         builder.add_node("planner", audit_node_wrapper(planner_node, "planner"))
         builder.add_node("retriever", audit_node_wrapper(retriever_node, "retriever"))
         builder.add_node("contradiction_analyst", audit_node_wrapper(contradiction_analyst_node, "contradiction_analyst"))
@@ -141,6 +288,8 @@ def create_evidenceflow_graph(
         builder.add_node("input_guardrail", input_guardrail_node)
         if enable_cache:
             builder.add_node("cache_gatekeeper", cache_gatekeeper_node)
+        if use_fast_path:
+            builder.add_node("structured_router", structured_router_node)
         builder.add_node("planner", planner_node)
         builder.add_node("retriever", retriever_node)
         builder.add_node("contradiction_analyst", contradiction_analyst_node)
@@ -166,16 +315,37 @@ def create_evidenceflow_graph(
             route_after_input_guardrail,
             {"abstention": "abstention", "cache_gatekeeper": "cache_gatekeeper"},
         )
-        builder.add_conditional_edges(
-            "cache_gatekeeper",
-            route_after_cache_gatekeeper,
-            {"planner": "planner", END: END},
-        )
+        if use_fast_path:
+            builder.add_conditional_edges(
+                "cache_gatekeeper",
+                route_after_cache_gatekeeper_fast_path,
+                {"structured_router": "structured_router", END: END},
+            )
+        else:
+            builder.add_conditional_edges(
+                "cache_gatekeeper",
+                route_after_cache_gatekeeper,
+                {"planner": "planner", END: END},
+            )
     else:
+        if use_fast_path:
+            builder.add_conditional_edges(
+                "input_guardrail",
+                route_after_input_guardrail_fast_path,
+                {"abstention": "abstention", "structured_router": "structured_router"},
+            )
+        else:
+            builder.add_conditional_edges(
+                "input_guardrail",
+                route_after_input_guardrail_no_cache,
+                {"abstention": "abstention", "planner": "planner"},
+            )
+
+    if use_fast_path:
         builder.add_conditional_edges(
-            "input_guardrail",
-            route_after_input_guardrail_no_cache,
-            {"abstention": "abstention", "planner": "planner"},
+            "structured_router",
+            route_after_structured_router,
+            {"verifier": "verifier", "planner": "planner"},
         )
 
     builder.add_edge("planner", "retriever")
@@ -202,17 +372,27 @@ def create_evidenceflow_graph(
     return builder.compile(checkpointer=checkpointer)
 
 
-def get_compiled_graph(enable_memory: bool = False, enable_cache: bool = True):
+def get_compiled_graph(
+    enable_memory: bool = False,
+    enable_cache: bool = True,
+    enable_structured_fast_path: Optional[bool] = None,
+):
     """
     Returns the cached compiled StateGraph application instance (in-memory).
     """
     global _compiled_apps
-    key = (enable_memory, enable_cache)
+    use_fast_path = (
+        bool(getattr(get_settings(), "ENABLE_STRUCTURED_FAST_PATH", False))
+        if enable_structured_fast_path is None
+        else enable_structured_fast_path
+    )
+    key = (enable_memory, enable_cache, use_fast_path)
     if key not in _compiled_apps:
         _compiled_apps[key] = create_evidenceflow_graph(
             enable_audit=True,
             enable_memory=enable_memory,
             enable_cache=enable_cache,
+            enable_structured_fast_path=use_fast_path,
         )
     return _compiled_apps[key]
 
@@ -227,6 +407,9 @@ def run_pipeline(
     turn_number: int = 1,
     enable_memory: bool = False,
     enable_cache: bool = True,
+    enable_structured_fast_path: Optional[bool] = None,
+    idempotency_key: Optional[str] = None,
+    durability_policy: DurabilityPolicy = "best_effort",
 ) -> EvidenceFlowState:
     """
     Executes a single pass through the LangGraph workflow, persisting thread checkpoints
@@ -246,9 +429,14 @@ def run_pipeline(
             enable_audit=True,
             enable_memory=enable_memory,
             enable_cache=enable_cache,
+            enable_structured_fast_path=enable_structured_fast_path,
         )
     else:
-        app = get_compiled_graph(enable_memory=enable_memory, enable_cache=enable_cache)
+        app = get_compiled_graph(
+            enable_memory=enable_memory,
+            enable_cache=enable_cache,
+            enable_structured_fast_path=enable_structured_fast_path,
+        )
 
     initial_input = {
         "query": query,
@@ -298,11 +486,13 @@ def run_pipeline(
         except Exception as e:
             logger.warning("Failed to store verified response into cache: %s", e)
 
-    # 1. Record turn in PostgreSQL turns table
-    try:
-        pg_record_turn(
-            turn_id=turn_uuid,
+    # 1. Record turn in PostgreSQL turns table (durable finalization when idempotency_key is provided)
+    if idempotency_key:
+        fin_res = finalize_turn_execution(
+            execution_id=turn_uuid,
+            idempotency_key=idempotency_key,
             thread_id=thread_id,
+            turn_id=turn_uuid,
             turn_number=turn_number,
             target_version=target_ver,
             query=query,
@@ -310,9 +500,31 @@ def run_pipeline(
             is_abstained=state.is_abstained,
             abstention_code=state.abstention_code,
             abstention_reason=state.abstention_reason,
+            response_payload={
+                "draft_answer": state.draft_answer,
+                "is_abstained": state.is_abstained,
+                "abstention_code": state.abstention_code,
+            },
+            backend=PostgresFinalizationBackend(),
+            policy=durability_policy,
         )
-    except Exception as e:
-        logger.error("Failed to record turn to PostgreSQL turns table: %s", e)
+        if not fin_res.delivered:
+            raise RuntimeError(f"Durable audit commit failed under policy='{durability_policy}': {fin_res.error}")
+    else:
+        try:
+            pg_record_turn(
+                turn_id=turn_uuid,
+                thread_id=thread_id,
+                turn_number=turn_number,
+                target_version=target_ver,
+                query=query,
+                draft_answer=state.draft_answer,
+                is_abstained=state.is_abstained,
+                abstention_code=state.abstention_code,
+                abstention_reason=state.abstention_reason,
+            )
+        except Exception as e:
+            logger.error("Failed to record turn to PostgreSQL turns table: %s", e)
 
     # 2. Record turn in Neo4j conversational memory graph
     memory_write_status = "disabled"
@@ -352,13 +564,11 @@ def run_pipeline(
             logger.error("Failed to record turn to Neo4j conversational memory: %s", e, exc_info=True)
 
         try:
-            db_steps = get_next_step_number(thread_id)
             state_steps = len(getattr(state, "audit_trail", [])) + 1
-            step_number = max(state_steps, db_steps)
             record_step(
                 turn_id=turn_uuid,
                 thread_id=thread_id,
-                step_number=step_number,
+                step_number=None,
                 node="memory_writer",
                 action="record_memory_turn",
                 status="success" if memory_write_status == "success" else "error",
@@ -368,6 +578,7 @@ def run_pipeline(
                     "memory_write_status": memory_write_status,
                     "error": memory_error_msg,
                 },
+                min_step_number=state_steps,
             )
         except Exception as step_err:
             logger.error("Failed to record memory write step to step_ledger: %s", step_err, exc_info=True)
