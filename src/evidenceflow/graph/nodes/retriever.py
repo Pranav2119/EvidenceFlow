@@ -13,11 +13,21 @@ from evidenceflow.storage.bm25 import get_bm25_index
 COMMON_QUERY_STOPWORDS = {
     "what", "when", "where", "which", "who", "whom", "whose", "why", "how",
     "does", "have", "from", "with", "postgres", "postgresql", "version", "release",
-    "configure", "setting", "parameter", "options", "value", "default", "explain",
-    "show", "tell", "about", "describe", "find", "list", "between", "this", "that",
-    "the", "and", "for", "are", "can", "should", "would", "could", "into", "also",
-    "same", "change", "changed", "different", "differ", "did", "still", "was", "is", "whether",
-    "please", "currently", "actually", "recommended", "exact",
+    "configure", "configured", "setting", "settings", "parameter", "parameters", "options",
+    "value", "default", "explain", "show", "tell", "about", "describe", "find", "list",
+    "between", "this", "that", "the", "and", "for", "are", "can", "should", "would", "could",
+    "into", "also", "same", "change", "changed", "different", "differ", "did", "still", "was",
+    "is", "whether", "please", "currently", "actually", "recommended", "exact",
+    "affect", "affects", "applied", "applies", "behavior", "compare", "compares", "compared",
+    "constrain", "constrains", "control", "controls", "controlling", "corrupt", "corrupted",
+    "depend", "depends", "detect", "detects", "detected", "effect", "effects", "elsewhere",
+    "exceed", "exceeds", "happened", "happens", "instead", "interact", "interacts", "loading",
+    "lower", "lowered", "mean", "means", "needed", "other", "over", "overridden", "override",
+    "platforms", "prior", "priority", "purpose", "relate", "relates", "related", "relative",
+    "requirement", "requirements", "restrict", "restricted", "restricts", "set", "simplified",
+    "simplify", "specific", "supported", "systems", "takes", "than", "timing", "together",
+    "too", "turn", "turned", "under", "unless", "unlike", "unset", "used", "using", "versus",
+    "while", "without", "work", "works",
 }
 
 
@@ -86,7 +96,7 @@ def is_release_notes_query(query: str) -> bool:
     """Returns True when the user explicitly asks about release notes, removals, or deprecations."""
     return bool(
         re.search(
-            r"\b(?:release\s+notes?|what\s+changed|removed|deprecated|changelog|added\s+in|introduced\s+in)\b",
+            r"\b(?:release\s+notes?|what\s+changed|what\s+happened(?:\s+to)?|removed|deprecated|changelog|added\s+in|introduced\s+in)\b",
             query,
             re.IGNORECASE,
         )
@@ -185,7 +195,10 @@ def retriever_node(state: EvidenceFlowState, limit: Optional[int] = None) -> Dic
     # Expand retrieval window for descriptive/paraphrased queries without an explicit parameter name (h10)
     has_explicit_param = bool(re.search(r"\b[a-z][a-z0-9]*_[a-z0-9_]+\b", query.lower()))
     search_limit = retrieval_limit if (limit is not None or has_explicit_param) else max(retrieval_limit, 8)
-    allow_release_notes = is_release_notes_query(query)
+    allow_release_notes = is_release_notes_query(query) or not (
+        has_explicit_param
+        or bool(re.search(r"\b(?:default|defaults|setting|settings|parameter|parameters)\b", query, re.IGNORECASE))
+    )
 
     client = get_evidence_qdrant_client()
     bm25_idx = get_bm25_index()

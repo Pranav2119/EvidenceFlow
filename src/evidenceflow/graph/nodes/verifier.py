@@ -32,10 +32,37 @@ def value_token_pattern(value: str) -> str:
     return r"(?<![\w.+-])" + re.escape(value) + r"(?![\w+-]|[.,]\d)"
 
 
+_EQUIV_UNIT_ALIASES = {
+    "millisecond": "ms",
+    "milliseconds": "ms",
+    "second": "s",
+    "seconds": "s",
+    "minute": "min",
+    "minutes": "min",
+    "hour": "h",
+    "hours": "h",
+    "day": "d",
+    "days": "d",
+    "kilobyte": "kb",
+    "kilobytes": "kb",
+    "megabyte": "mb",
+    "megabytes": "mb",
+    "gigabyte": "gb",
+    "gigabytes": "gb",
+}
+
+_UNIT_LONG_WORDS = {
+    "ms": ("millisecond", "milliseconds"),
+    "s": ("second", "seconds"),
+    "min": ("minute", "minutes"),
+}
+
+
 def get_equivalent_quantities(val: str) -> Set[str]:
     """
     Expands a quantity string into its unit-normalized equivalents.
-    Supports time conversions (s, min, ms) and memory conversions (kB, MB, GB).
+    Supports time conversions (ms, s, min) and memory conversions (kB, MB, GB),
+    including full word forms such as 'milliseconds' and 'seconds'.
     """
     norm = val.strip().lower()
     variants = {
@@ -47,27 +74,39 @@ def get_equivalent_quantities(val: str) -> Set[str]:
     # Match numeric quantity and unit
     m = re.match(r"^(\d+(?:\.\d+)?)\s*([a-z]+)$", norm)
     if m:
-        num = float(m.group(1))
-        unit = m.group(2)
+        num_str = m.group(1)
+        num = float(num_str)
+        raw_unit = m.group(2)
+        unit = _EQUIV_UNIT_ALIASES.get(raw_unit, raw_unit)
         int_num = int(num) if num.is_integer() else None
+        num_canon = str(int_num) if int_num is not None and "." not in num_str else num_str
+
+        if unit != raw_unit:
+            variants.update({f"{num_canon}{unit}", f"{num_canon} {unit}"})
+        for word in _UNIT_LONG_WORDS.get(unit, ()):
+            variants.add(f"{num_canon} {word}")
 
         # Time equivalences
         if unit == "min" and int_num is not None:
             secs = int_num * 60
-            variants.update({f"{secs}s", f"{secs} s", f"{secs * 1000}ms", f"{secs * 1000} ms"})
+            variants.update({
+                f"{secs}s", f"{secs} s", f"{secs} second", f"{secs} seconds",
+                f"{secs * 1000}ms", f"{secs * 1000} ms",
+                f"{secs * 1000} millisecond", f"{secs * 1000} milliseconds",
+            })
         elif unit == "s" and int_num is not None:
             ms = int_num * 1000
-            variants.update({f"{ms}ms", f"{ms} ms"})
+            variants.update({f"{ms}ms", f"{ms} ms", f"{ms} millisecond", f"{ms} milliseconds"})
             if int_num % 60 == 0:
                 mins = int_num // 60
-                variants.update({f"{mins}min", f"{mins} min"})
+                variants.update({f"{mins}min", f"{mins} min", f"{mins} minute", f"{mins} minutes"})
         elif unit == "ms" and int_num is not None:
             if int_num % 1000 == 0:
                 secs = int_num // 1000
-                variants.update({f"{secs}s", f"{secs} s"})
+                variants.update({f"{secs}s", f"{secs} s", f"{secs} second", f"{secs} seconds"})
                 if secs % 60 == 0:
                     mins = secs // 60
-                    variants.update({f"{mins}min", f"{mins} min"})
+                    variants.update({f"{mins}min", f"{mins} min", f"{mins} minute", f"{mins} minutes"})
 
         # Memory equivalences (Postgres base 1024)
         elif unit == "mb" and int_num is not None:
@@ -116,9 +155,9 @@ def extract_claimed_values(statement: str) -> List[str]:
     stmt_lower = stmt_clean.lower()
     filtered = []
 
-    # 1. Numeric quantities, including unitless single-digit counts.
+    # 1. Numeric quantities, including negative defaults while excluding hyphen-embedded identifiers (e.g. SCRAM-SHA-256).
     raw_nums = re.findall(
-        r"(?<![a-z0-9_])-?\d+(?:\.\d+)?\s*(?:ms|min|kB|MB|GB|TB|pages|bytes|rows|s|h|d)?\b",
+        r"(?<![a-z0-9_-])-?\d+(?:\.\d+)?\s*(?:ms|min|kB|MB|GB|TB|pages|bytes|rows|s|h|d)?\b",
         stmt_clean,
         re.IGNORECASE,
     )
@@ -228,6 +267,7 @@ NUMBER_WORDS = {
 }
 
 UNIT_MAP = {
+    "millisecond": "ms", "milliseconds": "ms",
     "second": "s", "seconds": "s",
     "minute": "min", "minutes": "min",
     "hour": "h", "hours": "h",
