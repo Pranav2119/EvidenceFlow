@@ -36,7 +36,7 @@ class IndependentEvalCase(BaseModel):
     forbidden_claims: List[str] = Field(default_factory=list)
     gold_evidence: List[GoldEvidenceSpec] = Field(default_factory=list)
     group_id: str
-    review_status: Literal["pending", "reviewed"] = "pending"
+    review_status: Literal["pending", "corpus_verified", "reviewed"] = "pending"
 
 
 class CaseEvalOutcome(BaseModel):
@@ -162,3 +162,153 @@ def aggregate_independent_outcomes(outcomes: Sequence[CaseEvalOutcome]) -> Dict[
         "forbidden_claim_violations": forbidden_total,
         "by_category": by_category,
     }
+
+
+def verify_dataset_provenance(
+    cases: Sequence[IndependentEvalCase],
+    chunks_by_id: Dict[str, Dict[str, Any]],
+) -> List[str]:
+    """Verifies that every gold_evidence chunk_id and quote exists verbatim in chunks_by_id."""
+    errors: List[str] = []
+    for case in cases:
+        for ev in case.gold_evidence:
+            chunk = chunks_by_id.get(ev.chunk_id)
+            if not chunk:
+                errors.append(f"{case.id}: missing gold chunk '{ev.chunk_id}'")
+                continue
+            if ev.quote not in chunk.get("content", ""):
+                errors.append(f"{case.id}: quote not found verbatim in '{ev.chunk_id}'")
+    return errors
+
+
+def run_independent_suite(
+    dataset_path: str = "data/benchmarks/benchmark_independent_100.json",
+    gemini_enabled: bool = False,
+    enable_structured_fast_path: bool = False,
+    delay_seconds: float = 0.0,
+    limit: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Executes an IndependentEvalCase dataset through run_pipeline and aggregates metrics."""
+    import json
+    from pathlib import Path
+    import time
+    from evidenceflow.config import get_settings
+    from evidenceflow.eval.metrics import get_dataset_metadata
+    from evidenceflow.graph.workflow import run_pipeline
+    from evidenceflow.observability.metrics import compute_quantiles
+
+    raw = json.loads(Path(dataset_path).read_text(encoding="utf-8"))
+    meta = get_dataset_metadata(raw)
+    cases = [IndependentEvalCase(**c) for c in raw["cases"]]
+    if limit is not None:
+        cases = cases[:limit]
+
+    settings = get_settings()
+    orig_key = settings.GEMINI_API_KEY
+    orig_fp = settings.ENABLE_STRUCTURED_FAST_PATH
+    outcomes: List[CaseEvalOutcome] = []
+    latencies: List[float] = []
+    case_records: List[Dict[str, Any]] = []
+
+    try:
+        if not gemini_enabled:
+            settings.GEMINI_API_KEY = ""
+        settings.ENABLE_STRUCTURED_FAST_PATH = enable_structured_fast_path
+
+        for idx, case in enumerate(cases, start=1):
+            if gemini_enabled and delay_seconds > 0 and idx > 1:
+                time.sleep(delay_seconds)
+            if gemini_enabled and idx > 1 and (idx - 1) % 5 == 0:
+                time.sleep(10.0)
+
+            ver = case.version_scope[-1] if len(case.version_scope) == 1 else None
+            t0 = time.perf_counter()
+            state = run_pipeline(
+                query=case.question,
+                version=ver,
+                thread_id=f"ind-{case.id}",
+                use_postgres_checkpointer=False,
+                enable_memory=False,
+                enable_cache=False,
+                enable_structured_fast_path=enable_structured_fast_path,
+            )
+            dur_ms = (time.perf_counter() - t0) * 1000.0
+            latencies.append(dur_ms)
+
+            outcome = evaluate_independent_case(case, state.draft_answer, state.is_abstained)
+            outcomes.append(outcome)
+            case_records.append({
+                "id": case.id,
+                "category": case.category,
+                "group_id": case.group_id,
+                "expected_decision": case.expected_decision,
+                "observed_decision": outcome.observed_decision,
+                "decision_correct": outcome.decision_correct,
+                "abstention_code": state.abstention_code,
+                "route_source": state.route_source,
+                "latency_ms": round(dur_ms, 2),
+                "error_category": outcome.error_category,
+                "retrieved_chunk_ids": [p.get("chunk_id") or p.get("id") for p in state.retrieved_passages],
+                "draft_answer": state.draft_answer,
+            })
+    finally:
+        settings.GEMINI_API_KEY = orig_key
+        settings.ENABLE_STRUCTURED_FAST_PATH = orig_fp
+
+    summary = aggregate_independent_outcomes(outcomes)
+    q = compute_quantiles(latencies, (50.0, 95.0, 99.0))
+    return {
+        "dataset_file": Path(dataset_path).name,
+        "dataset_version": meta["dataset_version"],
+        "dataset_sha256": meta["dataset_sha256"],
+        "gemini_mode": "ON" if gemini_enabled else "OFF",
+        "structured_fast_path": enable_structured_fast_path,
+        "metrics": {
+            **summary,
+            "latency_p50_ms": round(q[50.0], 2),
+            "latency_p95_ms": round(q[95.0], 2),
+            "latency_p99_ms": round(q[99.0], 2),
+        },
+        "case_results": case_records,
+    }
+
+
+def main() -> None:
+    import argparse
+    import json
+    from pathlib import Path
+
+    parser = argparse.ArgumentParser(description="Run independent evaluation suite.")
+    parser.add_argument("--dataset", default="data/benchmarks/benchmark_independent_100.json")
+    parser.add_argument("--no-gemini", action="store_true")
+    parser.add_argument("--enable-fast-path", action="store_true")
+    parser.add_argument("--delay", type=float, default=1.5)
+    parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument("--output", type=str, default=None)
+    args = parser.parse_args()
+
+    res = run_independent_suite(
+        dataset_path=args.dataset,
+        gemini_enabled=not args.no_gemini,
+        enable_structured_fast_path=args.enable_fast_path,
+        delay_seconds=args.delay,
+        limit=args.limit,
+    )
+    m = res["metrics"]
+    print(f"Dataset: {res['dataset_file']} ({m['total_cases']} cases) | Gemini={res['gemini_mode']} | FastPath={res['structured_fast_path']}")
+    print(f"Decision Accuracy:      {m['decision_accuracy']*100:.1f}% (CI95: {m['decision_accuracy_ci95']})")
+    print(f"Answerable Coverage:    {m['answerable_coverage']*100:.1f}%")
+    print(f"Unexpected Answer Rate: {m['unexpected_answer_rate']*100:.1f}%")
+    print(f"Required Claim Recall:  {m['required_claim_recall']*100:.1f}%")
+    print(f"Qualifier Preservation: {m['qualifier_preservation']*100:.1f}%")
+    print(f"Forbidden Violations:   {m['forbidden_claim_violations']}")
+    print(f"Latency p50/p95/p99:    {m['latency_p50_ms']} / {m['latency_p95_ms']} / {m['latency_p99_ms']} ms")
+    if args.output:
+        out = Path(args.output)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(res, indent=2), encoding="utf-8")
+        print(f"Saved results to: {out}")
+
+
+if __name__ == "__main__":
+    main()
