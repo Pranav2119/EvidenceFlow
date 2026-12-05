@@ -127,5 +127,6 @@ def test_extract_facts_against_real_frozen_test_chunks():
         assert defaults[0].parameter_name == param
         if expected_dec is not None:
             assert defaults[0].normalized_value == expected_dec
+            assert defaults[0].raw_value == str(expected_dec)
         else:
             assert "public" in defaults[0].raw_value

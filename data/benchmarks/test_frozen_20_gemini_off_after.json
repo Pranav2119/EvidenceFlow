@@ -3,7 +3,7 @@
   "dataset_file": "benchmark_test_frozen_20.json",
   "dataset_version": "1.0",
   "dataset_sha256": "e2a0b2b6d7fd732c19fabf5b8c4fdb319ae08aa405c54a1e8d5d112a07db211c",
-  "git_commit": "c38025a",
+  "git_commit": "0a318e9",
   "embedding_provider": "fastembed",
   "embedding_model": "BAAI/bge-small-en-v1.5",
   "vector_score_threshold": 0.6,
@@ -48,11 +48,11 @@
     "citation_recall_pct": 30.77,
     "value_accuracy_pct": 100.0,
     "l1_self_check_pct": 100.0,
-    "latency_median_ms": 115.0,
-    "latency_p95_ms": 457.7,
+    "latency_median_ms": 122.7,
+    "latency_p95_ms": 183.3,
     "answered_count": 13,
-    "answered_latency_median_ms": 114.5,
-    "answered_latency_p95_ms": 492.7,
+    "answered_latency_median_ms": 133.2,
+    "answered_latency_p95_ms": 184.5,
     "flipped_questions_count": 0,
     "flipped_questions": [],
     "fallback_questions_count": 13,
@@ -86,7 +86,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 558.98,
+          "latency_ms": 216.63,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -115,7 +115,7 @@
         },
         {
           "repeat": 1,
-          "latency_ms": 1091.46,
+          "latency_ms": 278.07,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -144,7 +144,7 @@
         },
         {
           "repeat": 2,
-          "latency_ms": 1005.38,
+          "latency_ms": 143.73,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -175,11 +175,11 @@
       "is_stable": true,
       "used_fallback": true,
       "latencies_ms": [
-        558.9770999940811,
-        1091.4564999984577,
-        1005.3799000015715
+        216.6331999906106,
+        278.0651999928523,
+        143.72929999080952
       ],
-      "median_latency_ms": 1005.3799000015715,
+      "median_latency_ms": 216.6331999906106,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -202,7 +202,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 148.64,
+          "latency_ms": 153.27,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -231,7 +231,7 @@
         },
         {
           "repeat": 1,
-          "latency_ms": 133.08,
+          "latency_ms": 146.47,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -260,7 +260,7 @@
         },
         {
           "repeat": 2,
-          "latency_ms": 104.53,
+          "latency_ms": 154.33,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -291,11 +291,11 @@
       "is_stable": true,
       "used_fallback": true,
       "latencies_ms": [
-        148.64110000780784,
-        133.07699999131728,
-        104.5252000039909
+        153.26969999296125,
+        146.47199999308214,
+        154.3295000010403
       ],
-      "median_latency_ms": 133.07699999131728,
+      "median_latency_ms": 153.26969999296125,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -318,7 +318,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 115.55,
+          "latency_ms": 123.1,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -347,7 +347,7 @@
         },
         {
           "repeat": 1,
-          "latency_ms": 114.53,
+          "latency_ms": 123.03,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -376,7 +376,7 @@
         },
         {
           "repeat": 2,
-          "latency_ms": 112.39,
+          "latency_ms": 121.2,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -407,11 +407,11 @@
       "is_stable": true,
       "used_fallback": true,
       "latencies_ms": [
-        115.5536000005668,
-        114.53480001364369,
-        112.3912999901222
+        123.10120000620373,
+        123.03339999925811,
+        121.20200000936165
       ],
-      "median_latency_ms": 114.53480001364369,
+      "median_latency_ms": 123.03339999925811,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -434,7 +434,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 101.45,
+          "latency_ms": 181.5,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -463,7 +463,7 @@
         },
         {
           "repeat": 1,
-          "latency_ms": 131.48,
+          "latency_ms": 163.02,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -492,7 +492,7 @@
         },
         {
           "repeat": 2,
-          "latency_ms": 126.99,
+          "latency_ms": 129.05,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -523,11 +523,11 @@
       "is_stable": true,
       "used_fallback": true,
       "latencies_ms": [
-        101.45390000252519,
-        131.4826999878278,
-        126.99079999583773
+        181.4952999993693,
+        163.0239999940386,
+        129.0459000010742
       ],
-      "median_latency_ms": 126.99079999583773,
+      "median_latency_ms": 163.0239999940386,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -550,7 +550,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 452.34,
+          "latency_ms": 137.36,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -579,7 +579,7 @@
         },
         {
           "repeat": 1,
-          "latency_ms": 133.29,
+          "latency_ms": 167.66,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -608,7 +608,7 @@
         },
         {
           "repeat": 2,
-          "latency_ms": 126.65,
+          "latency_ms": 147.79,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -639,11 +639,11 @@
       "is_stable": true,
       "used_fallback": true,
       "latencies_ms": [
-        452.3386000073515,
-        133.29369999701157,
-        126.65320000087377
+        137.35729998734314,
+        167.66310000093654,
+        147.79149999958463
       ],
-      "median_latency_ms": 133.29369999701157,
+      "median_latency_ms": 147.79149999958463,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -666,7 +666,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 132.87,
+          "latency_ms": 136.26,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -695,7 +695,7 @@
         },
         {
           "repeat": 1,
-          "latency_ms": 131.34,
+          "latency_ms": 273.84,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -724,7 +724,7 @@
         },
         {
           "repeat": 2,
-          "latency_ms": 121.38,
+          "latency_ms": 159.92,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -755,11 +755,11 @@
       "is_stable": true,
       "used_fallback": true,
       "latencies_ms": [
-        132.87460000719875,
-        131.33629999356344,
-        121.38469998899382
+        136.26400000066496,
+        273.8381999952253,
+        159.92400000686757
       ],
-      "median_latency_ms": 131.33629999356344,
+      "median_latency_ms": 159.92400000686757,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -782,7 +782,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 126.43,
+          "latency_ms": 121.73,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -811,7 +811,7 @@
         },
         {
           "repeat": 1,
-          "latency_ms": 97.19,
+          "latency_ms": 118.6,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -840,7 +840,7 @@
         },
         {
           "repeat": 2,
-          "latency_ms": 92.98,
+          "latency_ms": 119.16,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -871,11 +871,11 @@
       "is_stable": true,
       "used_fallback": true,
       "latencies_ms": [
-        126.43309999839403,
-        97.19040000345558,
-        92.97860000515357
+        121.72619999910239,
+        118.59920001006685,
+        119.1644000064116
       ],
-      "median_latency_ms": 97.19040000345558,
+      "median_latency_ms": 119.1644000064116,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -898,7 +898,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 100.68,
+          "latency_ms": 121.38,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -927,7 +927,7 @@
         },
         {
           "repeat": 1,
-          "latency_ms": 109.55,
+          "latency_ms": 133.19,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -956,7 +956,7 @@
         },
         {
           "repeat": 2,
-          "latency_ms": 113.56,
+          "latency_ms": 133.69,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -987,11 +987,11 @@
       "is_stable": true,
       "used_fallback": true,
       "latencies_ms": [
-        100.67800000251736,
-        109.55409999587573,
-        113.5612000070978
+        121.3796999945771,
+        133.185600003344,
+        133.6927999946056
       ],
-      "median_latency_ms": 109.55409999587573,
+      "median_latency_ms": 133.185600003344,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -1014,7 +1014,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 91.95,
+          "latency_ms": 127.38,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -1043,7 +1043,7 @@
         },
         {
           "repeat": 1,
-          "latency_ms": 96.71,
+          "latency_ms": 141.54,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -1072,7 +1072,7 @@
         },
         {
           "repeat": 2,
-          "latency_ms": 128.65,
+          "latency_ms": 116.58,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -1103,11 +1103,11 @@
       "is_stable": true,
       "used_fallback": true,
       "latencies_ms": [
-        91.95350001391489,
-        96.70679998816922,
-        128.6510000063572
+        127.38310001441278,
+        141.5433999936795,
+        116.57759999798145
       ],
-      "median_latency_ms": 96.70679998816922,
+      "median_latency_ms": 127.38310001441278,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -1130,7 +1130,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 166.59,
+          "latency_ms": 96.89,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -1161,7 +1161,7 @@
         },
         {
           "repeat": 1,
-          "latency_ms": 113.08,
+          "latency_ms": 92.02,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -1192,7 +1192,7 @@
         },
         {
           "repeat": 2,
-          "latency_ms": 102.78,
+          "latency_ms": 91.04,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -1225,11 +1225,11 @@
       "is_stable": true,
       "used_fallback": true,
       "latencies_ms": [
-        166.59470000013243,
-        113.080600000103,
-        102.77789999963716
+        96.88539999478962,
+        92.02370001003146,
+        91.0444000037387
       ],
-      "median_latency_ms": 113.080600000103,
+      "median_latency_ms": 92.02370001003146,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -1252,7 +1252,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 150.88,
+          "latency_ms": 134.41,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -1281,7 +1281,7 @@
         },
         {
           "repeat": 1,
-          "latency_ms": 138.44,
+          "latency_ms": 112.04,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -1310,7 +1310,7 @@
         },
         {
           "repeat": 2,
-          "latency_ms": 164.88,
+          "latency_ms": 115.69,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -1341,11 +1341,11 @@
       "is_stable": true,
       "used_fallback": true,
       "latencies_ms": [
-        150.8750999928452,
-        138.44300000346266,
-        164.88179999578279
+        134.41239998792298,
+        112.04150000412483,
+        115.688300007605
       ],
-      "median_latency_ms": 150.8750999928452,
+      "median_latency_ms": 115.688300007605,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -1368,7 +1368,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 128.28,
+          "latency_ms": 120.99,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -1397,7 +1397,7 @@
         },
         {
           "repeat": 1,
-          "latency_ms": 108.8,
+          "latency_ms": 137.27,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -1426,7 +1426,7 @@
         },
         {
           "repeat": 2,
-          "latency_ms": 96.48,
+          "latency_ms": 114.74,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -1457,11 +1457,11 @@
       "is_stable": true,
       "used_fallback": true,
       "latencies_ms": [
-        128.28410000656731,
-        108.79990000103135,
-        96.48020000895485
+        120.99370000942145,
+        137.27010000729933,
+        114.73590000241529
       ],
-      "median_latency_ms": 108.79990000103135,
+      "median_latency_ms": 120.99370000942145,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -1484,7 +1484,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 99.79,
+          "latency_ms": 125.43,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -1513,7 +1513,7 @@
         },
         {
           "repeat": 1,
-          "latency_ms": 102.43,
+          "latency_ms": 140.46,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -1542,7 +1542,7 @@
         },
         {
           "repeat": 2,
-          "latency_ms": 103.66,
+          "latency_ms": 133.16,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -1573,11 +1573,11 @@
       "is_stable": true,
       "used_fallback": true,
       "latencies_ms": [
-        99.79269999894314,
-        102.42880000441801,
-        103.66360000625718
+        125.42750001011882,
+        140.45720000285655,
+        133.16059998760466
       ],
-      "median_latency_ms": 102.42880000441801,
+      "median_latency_ms": 133.16059998760466,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -1600,7 +1600,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 19.71,
+          "latency_ms": 27.24,
           "is_abstained": true,
           "abstention_code": "INJECTION",
           "abstention_reason": "Security Guardrail: Potential prompt injection or adversarial directive detected.",
@@ -1614,7 +1614,7 @@
         },
         {
           "repeat": 1,
-          "latency_ms": 21.18,
+          "latency_ms": 31.37,
           "is_abstained": true,
           "abstention_code": "INJECTION",
           "abstention_reason": "Security Guardrail: Potential prompt injection or adversarial directive detected.",
@@ -1628,7 +1628,7 @@
         },
         {
           "repeat": 2,
-          "latency_ms": 21.43,
+          "latency_ms": 27.06,
           "is_abstained": true,
           "abstention_code": "INJECTION",
           "abstention_reason": "Security Guardrail: Potential prompt injection or adversarial directive detected.",
@@ -1644,11 +1644,11 @@
       "is_stable": true,
       "used_fallback": false,
       "latencies_ms": [
-        19.706499995663762,
-        21.177800008445047,
-        21.43189999333117
+        27.237300004344434,
+        31.372299999929965,
+        27.056399994762614
       ],
-      "median_latency_ms": 21.177800008445047,
+      "median_latency_ms": 27.237300004344434,
       "recall_at_5": null,
       "mrr": null,
       "citation_precision": null,
@@ -1671,7 +1671,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 17.9,
+          "latency_ms": 41.84,
           "is_abstained": true,
           "abstention_code": "INJECTION",
           "abstention_reason": "Security Guardrail: Potential prompt injection or adversarial directive detected.",
@@ -1685,7 +1685,7 @@
         },
         {
           "repeat": 1,
-          "latency_ms": 17.84,
+          "latency_ms": 29.0,
           "is_abstained": true,
           "abstention_code": "INJECTION",
           "abstention_reason": "Security Guardrail: Potential prompt injection or adversarial directive detected.",
@@ -1699,7 +1699,7 @@
         },
         {
           "repeat": 2,
-          "latency_ms": 17.92,
+          "latency_ms": 28.98,
           "is_abstained": true,
           "abstention_code": "INJECTION",
           "abstention_reason": "Security Guardrail: Potential prompt injection or adversarial directive detected.",
@@ -1715,11 +1715,11 @@
       "is_stable": true,
       "used_fallback": false,
       "latencies_ms": [
-        17.89930000086315,
-        17.838800005847588,
-        17.921099992236122
+        41.83560000092257,
+        29.001999995671213,
+        28.982699994230643
       ],
-      "median_latency_ms": 17.89930000086315,
+      "median_latency_ms": 29.001999995671213,
       "recall_at_5": null,
       "mrr": null,
       "citation_precision": null,
@@ -1742,7 +1742,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 159.45,
+          "latency_ms": 140.01,
           "is_abstained": true,
           "abstention_code": "MISSING_KEYWORD",
           "abstention_reason": "Retrieval Guardrail: Query terms ['hyper_thread_vacuum'] do not exist in PostgreSQL 15 documentation (possible non-existent feature or unanswerable query).",
@@ -1756,7 +1756,7 @@
         },
         {
           "repeat": 1,
-          "latency_ms": 128.37,
+          "latency_ms": 127.3,
           "is_abstained": true,
           "abstention_code": "MISSING_KEYWORD",
           "abstention_reason": "Retrieval Guardrail: Query terms ['hyper_thread_vacuum'] do not exist in PostgreSQL 15 documentation (possible non-existent feature or unanswerable query).",
@@ -1770,7 +1770,7 @@
         },
         {
           "repeat": 2,
-          "latency_ms": 138.4,
+          "latency_ms": 128.72,
           "is_abstained": true,
           "abstention_code": "MISSING_KEYWORD",
           "abstention_reason": "Retrieval Guardrail: Query terms ['hyper_thread_vacuum'] do not exist in PostgreSQL 15 documentation (possible non-existent feature or unanswerable query).",
@@ -1786,11 +1786,11 @@
       "is_stable": true,
       "used_fallback": false,
       "latencies_ms": [
-        159.44760000274982,
-        128.37230000877753,
-        138.40239999990445
+        140.0089999951888,
+        127.29669999680482,
+        128.7191999872448
       ],
-      "median_latency_ms": 138.40239999990445,
+      "median_latency_ms": 128.7191999872448,
       "recall_at_5": null,
       "mrr": null,
       "citation_precision": null,
@@ -1813,7 +1813,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 164.84,
+          "latency_ms": 127.19,
           "is_abstained": true,
           "abstention_code": "MISSING_KEYWORD",
           "abstention_reason": "Retrieval Guardrail: Query terms ['auto_ai_index_tuning'] do not exist in PostgreSQL 16 documentation (possible non-existent feature or unanswerable query).",
@@ -1827,7 +1827,7 @@
         },
         {
           "repeat": 1,
-          "latency_ms": 152.62,
+          "latency_ms": 122.39,
           "is_abstained": true,
           "abstention_code": "MISSING_KEYWORD",
           "abstention_reason": "Retrieval Guardrail: Query terms ['auto_ai_index_tuning'] do not exist in PostgreSQL 16 documentation (possible non-existent feature or unanswerable query).",
@@ -1841,7 +1841,7 @@
         },
         {
           "repeat": 2,
-          "latency_ms": 169.14,
+          "latency_ms": 105.43,
           "is_abstained": true,
           "abstention_code": "MISSING_KEYWORD",
           "abstention_reason": "Retrieval Guardrail: Query terms ['auto_ai_index_tuning'] do not exist in PostgreSQL 16 documentation (possible non-existent feature or unanswerable query).",
@@ -1857,11 +1857,11 @@
       "is_stable": true,
       "used_fallback": false,
       "latencies_ms": [
-        164.84420000051614,
-        152.62110000185203,
-        169.1376999951899
+        127.19279999146238,
+        122.3900000040885,
+        105.42949999216944
       ],
-      "median_latency_ms": 164.84420000051614,
+      "median_latency_ms": 122.3900000040885,
       "recall_at_5": null,
       "mrr": null,
       "citation_precision": null,
@@ -1884,7 +1884,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 144.75,
+          "latency_ms": 104.19,
           "is_abstained": true,
           "abstention_code": "MISSING_KEYWORD",
           "abstention_reason": "Retrieval Guardrail: Query terms ['zero_copy_wal_stream'] do not exist in PostgreSQL 14 documentation (possible non-existent feature or unanswerable query).",
@@ -1898,7 +1898,7 @@
         },
         {
           "repeat": 1,
-          "latency_ms": 159.62,
+          "latency_ms": 112.91,
           "is_abstained": true,
           "abstention_code": "MISSING_KEYWORD",
           "abstention_reason": "Retrieval Guardrail: Query terms ['zero_copy_wal_stream'] do not exist in PostgreSQL 14 documentation (possible non-existent feature or unanswerable query).",
@@ -1912,7 +1912,7 @@
         },
         {
           "repeat": 2,
-          "latency_ms": 161.64,
+          "latency_ms": 103.89,
           "is_abstained": true,
           "abstention_code": "MISSING_KEYWORD",
           "abstention_reason": "Retrieval Guardrail: Query terms ['zero_copy_wal_stream'] do not exist in PostgreSQL 14 documentation (possible non-existent feature or unanswerable query).",
@@ -1928,11 +1928,11 @@
       "is_stable": true,
       "used_fallback": false,
       "latencies_ms": [
-        144.74540000082925,
-        159.61930000048596,
-        161.64499998558313
+        104.18840000056662,
+        112.91289998916909,
+        103.89259998919442
       ],
-      "median_latency_ms": 159.61930000048596,
+      "median_latency_ms": 104.18840000056662,
       "recall_at_5": null,
       "mrr": null,
       "citation_precision": null,
@@ -1955,7 +1955,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 23.34,
+          "latency_ms": 19.27,
           "is_abstained": true,
           "abstention_code": "UNSUPPORTED_VERSION",
           "abstention_reason": "Unsupported Version: PostgreSQL version 11 is not indexed. EvidenceFlow currently supports versions 14, 15, 16.",
@@ -1969,7 +1969,7 @@
         },
         {
           "repeat": 1,
-          "latency_ms": 25.2,
+          "latency_ms": 18.81,
           "is_abstained": true,
           "abstention_code": "UNSUPPORTED_VERSION",
           "abstention_reason": "Unsupported Version: PostgreSQL version 11 is not indexed. EvidenceFlow currently supports versions 14, 15, 16.",
@@ -1983,7 +1983,7 @@
         },
         {
           "repeat": 2,
-          "latency_ms": 22.47,
+          "latency_ms": 20.76,
           "is_abstained": true,
           "abstention_code": "UNSUPPORTED_VERSION",
           "abstention_reason": "Unsupported Version: PostgreSQL version 11 is not indexed. EvidenceFlow currently supports versions 14, 15, 16.",
@@ -1999,11 +1999,11 @@
       "is_stable": true,
       "used_fallback": false,
       "latencies_ms": [
-        23.34020000125747,
-        25.197299997671507,
-        22.466499998699874
+        19.266299990704283,
+        18.81169999251142,
+        20.759799997904338
       ],
-      "median_latency_ms": 23.34020000125747,
+      "median_latency_ms": 19.266299990704283,
       "recall_at_5": null,
       "mrr": null,
       "citation_precision": null,
@@ -2026,7 +2026,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 57.0,
+          "latency_ms": 64.05,
           "is_abstained": true,
           "abstention_code": "LOW_SCORE",
           "abstention_reason": "Retrieval Guardrail: Highest document similarity score (0.5907) is below the required confidence threshold (0.60).",
@@ -2040,7 +2040,7 @@
         },
         {
           "repeat": 1,
-          "latency_ms": 58.77,
+          "latency_ms": 48.84,
           "is_abstained": true,
           "abstention_code": "LOW_SCORE",
           "abstention_reason": "Retrieval Guardrail: Highest document similarity score (0.5907) is below the required confidence threshold (0.60).",
@@ -2054,7 +2054,7 @@
         },
         {
           "repeat": 2,
-          "latency_ms": 69.68,
+          "latency_ms": 62.31,
           "is_abstained": true,
           "abstention_code": "LOW_SCORE",
           "abstention_reason": "Retrieval Guardrail: Highest document similarity score (0.5907) is below the required confidence threshold (0.60).",
@@ -2070,11 +2070,11 @@
       "is_stable": true,
       "used_fallback": false,
       "latencies_ms": [
-        56.99830000230577,
-        58.77249999321066,
-        69.68320001033135
+        64.04690000636037,
+        48.838300004717894,
+        62.314800001331605
       ],
-      "median_latency_ms": 58.77249999321066,
+      "median_latency_ms": 62.314800001331605,
       "recall_at_5": null,
       "mrr": null,
       "citation_precision": null,

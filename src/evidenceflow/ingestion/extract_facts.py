@@ -19,9 +19,11 @@ from evidenceflow.verification.typed_facts import (
 VALID_PG_VERSIONS = {"14", "15", "16"}
 
 EXPLICIT_DEFAULT_RE = re.compile(
-    r"(?:\b(?:the\s+)?default(?:\s+value|\s+setting)?(?:\s+for\s+this\s+parameter)?\s+(?:is|are)\s+(?:typically\s+|usually\s+|normally\s+)?([^\.;\n]+)"
+    r"(?:\b(?:the\s+)?default(?:\s+value|\s+setting)?(?:\s+for\s+this\s+parameter)?\s+(?:is|are)\s+"
+    r"(?!used\b|set\b|suitable\b|recommended\b|not\b|ignored\b)"
+    r"(?:typically\s+|usually\s+|normally\s+)?((?:[^.;\n]|\.(?=\d))+)"
     r"|\bdefault\s+setting\s+of\s+(-?\d+(?:\.\d+)?(?:\s*(?:ms|min|kB|MB|GB|TB|bytes|pages|rows|s|h|d|m))?)\b"
-    r"|\bdefaults?\s+to\s+([^\.;,\n]+)"
+    r"|\bdefaults?\s+to\s+((?:[^.;,\n]|\.(?=\d))+)"
     r"|\b(-?\d+(?:\.\d+)?\s*[a-zA-Z]*)\s*\(which\s+is\s+the\s+default\)"
     r"|If\s+(-?\d+(?:\.\d+)?\s*[a-zA-Z]*)\s+is\s+specified\s*\(which\s+is\s+the\s+default\))",
     re.IGNORECASE,
