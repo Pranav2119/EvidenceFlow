@@ -279,3 +279,32 @@ def test_overlapping_setting_prose_and_multi_chunk_citations():
     assert res_multi_bad["l1_passed"] is False
     assert res_multi_bad["abstention_code"] == "VALUE_MISMATCH"
 
+
+def test_verifier_word_units_and_hyphenated_identifiers():
+    """Verify full-word time units match abbreviations and SCRAM-SHA-256 does not emit bogus '256'."""
+    from evidenceflow.eval.metrics import check_value_accuracy
+    from evidenceflow.graph.nodes.verifier import get_equivalent_quantities, verify_statement_value_presence
+
+    assert "2 milliseconds" in get_equivalent_quantities("2ms")
+    assert "2ms" in get_equivalent_quantities("2 milliseconds")
+    assert "10 seconds" in get_equivalent_quantities("10s")
+    assert "10s" in get_equivalent_quantities("10 seconds")
+    assert check_value_accuracy("The default value is 2 milliseconds.", "2ms") is True
+    assert check_value_accuracy("The default is 10 seconds.", "10s") is True
+
+    scram_stmt = (
+        "The number of iterations when encrypting a password using SCRAM-SHA-256. "
+        "The default is 4096."
+    )
+    vals = extract_claimed_values(scram_stmt)
+    assert "4096" in vals
+    assert "scram-sha-256" in vals
+    assert "256" not in vals
+    assert "-256" not in vals
+
+    scram_doc = "Parameter: scram_iterations (integer). Encrypting using SCRAM-SHA-256. The default is 4096."
+    missing, err = verify_statement_value_presence(scram_stmt, scram_doc, {"scram_iterations"})
+    assert missing == []
+    assert err is None
+
+

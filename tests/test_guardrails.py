@@ -667,5 +667,69 @@ def test_retriever_h14_filters_release_notes_from_config_queries():
         assert res_rel["is_abstained"] is False
         assert res_rel["retrieved_passages"][0]["chunk_id"] == "pg16-release-16-96b6fa3f68"
 
+        # 3. "What happened to ..." cross-version query preserves release-16 chunk
+        what_happened = EvidenceFlowState(
+            query="What happened to vacuum_defer_cleanup_age in PostgreSQL 16?",
+            target_version="16",
+        )
+        res_wh = retriever_node(what_happened)
+        assert res_wh["is_abstained"] is False
+        assert res_wh["retrieved_passages"][0]["chunk_id"] == "pg16-release-16-96b6fa3f68"
+
+
+def test_retriever_allows_relational_stopwords_and_non_param_release_notes():
+    """Verify relational stopwords do not trigger MISSING_KEYWORD and non-param queries keep release notes."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, patch
+    from evidenceflow.graph.nodes.retriever import retriever_node
+
+    chunk_bg = {
+        "chunk_id": "pg16-runtime-config-resource-bgwriter-flush-after",
+        "title": "bgwriter_flush_after",
+        "content": "Parameter: bgwriter_flush_after (integer) The default is 512kB on Linux, 0 elsewhere.",
+        "score": 0.85,
+        "version": "16",
+    }
+    rel_createrole = {
+        "chunk_id": "pg16-release-16-818242aa15",
+        "doc_type": "release_notes",
+        "title": "Restrict the privileges of CREATEROLE",
+        "content": "Roles with CREATEROLE privileges now require ADMIN OPTION to modify other roles.",
+        "score": 0.82,
+        "version": "16",
+    }
+
+    fake_bm25 = MagicMock()
+    fake_bm25.search.return_value = []
+    fake_bm25.has_corpus_vocabulary.return_value = True
+    # Simulate 'depend' and 'versus' absent from indexed corpus while real domain words pass
+    fake_bm25.is_term_in_corpus.side_effect = lambda t, v="16": t.lower() not in {"depend", "versus", "quantum"}
+    fake_bm25.suggest_setting_name.return_value = None
+
+    fake_qdrant = MagicMock()
+    fake_qdrant.search.return_value = [chunk_bg]
+    settings_stub = SimpleNamespace(RETRIEVAL_LIMIT=5, RETRIEVAL_SCORE_THRESHOLD=0.60)
+
+    with (
+        patch("evidenceflow.graph.nodes.retriever.get_settings", return_value=settings_stub),
+        patch("evidenceflow.graph.nodes.retriever.get_evidence_qdrant_client", return_value=fake_qdrant),
+        patch("evidenceflow.graph.nodes.retriever.get_bm25_index", return_value=fake_bm25),
+    ):
+        res_rel_words = retriever_node(EvidenceFlowState(
+            query="How does bgwriter_flush_after depend on Linux versus other platforms?",
+            target_version="16",
+        ))
+        assert res_rel_words["is_abstained"] is False
+
+        # Non-parameter privilege question should still retain release-note chunks
+        fake_qdrant.search.return_value = [rel_createrole]
+        res_createrole = retriever_node(EvidenceFlowState(
+            query="How did PostgreSQL 16 restrict CREATEROLE privileges for other roles?",
+            target_version="16",
+        ))
+        assert res_createrole["is_abstained"] is False
+        assert res_createrole["retrieved_passages"][0]["chunk_id"] == rel_createrole["chunk_id"]
+
+
 
 
