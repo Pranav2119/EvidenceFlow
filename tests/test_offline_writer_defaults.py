@@ -91,3 +91,55 @@ def test_offline_writer_parenthesized_default_matching():
     assert "If -1 is specified (which is the default)" in ans
     assert "20.10." not in ans
     assert "Automatic Vacuuming" in ans
+
+
+@pytest.mark.parametrize(
+    "param, expected_val, content",
+    [
+        (
+            "random_page_cost",
+            "4.0",
+            (
+                "Section: 20.7. Query Planning > 20.7.2. Planner Cost Constants\n"
+                "Parameter: random_page_cost ( floating point )\n\n"
+                "Sets the planner's estimate of the cost of a non-sequentially-fetched disk page. "
+                "The default is 4.0. "
+                "If you believe caching is less frequent than the default value reflects, you can increase random_page_cost."
+            ),
+        ),
+        (
+            "default_statistics_target",
+            "100",
+            (
+                "Section: 20.7. Query Planning > 20.7.4. Other Planner Options\n"
+                "Parameter: default_statistics_target ( integer )\n\n"
+                "Sets the default statistics target for table columns without a column-specific target. "
+                "Larger values increase ANALYZE time. "
+                "The default is 100."
+            ),
+        ),
+        (
+            "search_path",
+            "public",
+            (
+                "Section: 20.11. Client Connection Defaults > 20.11.1. Statement Behavior\n"
+                "Parameter: search_path ( string )\n\n"
+                "This variable specifies the order in which schemas are searched. "
+                "The default value for this parameter is \"$user\", public . "
+                "Other effects can be obtained by altering the default search path setting."
+            ),
+        ),
+    ],
+)
+def test_offline_writer_prefers_explicit_default_declaration_over_prose(param, expected_val, content):
+    passages = [
+        {
+            "chunk_id": f"pg16-runtime-config-{param.replace('_', '-')}",
+            "section": "20.7. Configuration",
+            "title": f"{param} ( integer )",
+            "content": content,
+        }
+    ]
+    ans, code = deterministic_fallback_answer(f"What is the default value of {param} in PostgreSQL 16?", "16", passages)
+    assert code is None
+    assert expected_val in ans

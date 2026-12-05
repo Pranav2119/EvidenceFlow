@@ -39,10 +39,10 @@ def _extract_semantic_guard_tokens(text: str) -> Tuple[set[str], set[str]]:
 
 
 def _semantic_query_compatible(incoming_query: str, cached_query: str) -> bool:
-    """Rejects L2 semantic hits that mention different parameter names or numeric/version tokens."""
-    in_params, in_nums = _extract_semantic_guard_tokens(incoming_query)
-    cached_params, cached_nums = _extract_semantic_guard_tokens(cached_query)
-    return in_params == cached_params and in_nums == cached_nums
+    """Rejects L2 semantic hits across different entities, numbers/signs, attributes, negation, or modality."""
+    from evidenceflow.cache.admission import is_semantically_admissible_hit
+    ok, _ = is_semantically_admissible_hit(incoming_query, cached_query)
+    return ok
 
 
 def _cosine_similarity(vec_a: Sequence[float], vec_b: Sequence[float]) -> float:

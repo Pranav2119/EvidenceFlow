@@ -527,6 +527,7 @@ def verifier_node(state: EvidenceFlowState) -> Dict[str, Any]:
 
     # Failure Mode 3 (L1.5 & L2): Per-Citation Value & Proximity Presence Verification
     answer_params = set(re.findall(r"\b[a-z][a-z0-9]*_[a-z0-9_]+\b", draft_answer.lower()))
+    from evidenceflow.verification.typed_facts import _polarity_contradiction, detect_modality
 
     def _fail_value_mismatch(
         cid: str,
@@ -552,6 +553,17 @@ def verifier_node(state: EvidenceFlowState) -> Dict[str, Any]:
             "abstention_reason": fail_reason,
             "audit_trail": existing_audit + [audit_entry],
         }
+
+    def _check_semantic_consistency(stmt_text: str, cid: str) -> Optional[str]:
+        passage_content = passage_map.get(cid, "")
+        if not passage_content:
+            return None
+        pol_err = _polarity_contradiction(stmt_text, passage_content)
+        if pol_err:
+            return f"Typed polarity check failed ({pol_err})"
+        if detect_modality(stmt_text) == "fixed" and detect_modality(passage_content) == "typical":
+            return "Claim asserts fixed/unconditional modality against typical/variable evidence"
+        return None
 
     statements = split_answer_into_citation_statements(draft_answer)
     for stmt_text, clause_cids in statements:
@@ -582,6 +594,9 @@ def verifier_node(state: EvidenceFlowState) -> Dict[str, Any]:
             )
             if missing or err_detail:
                 return _fail_value_mismatch(cid, stmt_text, missing, err_detail)
+            sem_err = _check_semantic_consistency(stmt_text, cid)
+            if sem_err:
+                return _fail_value_mismatch(cid, stmt_text, [], sem_err)
         else:
             # Multi-chunk citation: e.g. [^chunk1, ^chunk2]
             stmt_lower = stmt_text.lower()

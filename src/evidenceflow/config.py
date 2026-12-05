@@ -135,6 +135,10 @@ class Settings(BaseSettings):
         default=0.60,
         description="Minimum vector similarity score cutoff; lower scores trigger clean abstention",
     )
+    ENABLE_STRUCTURED_FAST_PATH: bool = Field(
+        default=False,
+        description="Feature flag enabling reviewed structured fact fast path for exact_fact and comparison intents",
+    )
 
     # [Fix 1.2] Fail-fast helper for LLM-dependent code paths
     def require_gemini_key(self) -> str:

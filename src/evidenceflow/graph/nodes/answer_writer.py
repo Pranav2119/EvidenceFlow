@@ -238,8 +238,17 @@ def deterministic_fallback_answer(
             score += 25
         if is_per_table_q and re.search(r"\b(per[\s-]table|table|tables|relation|relations)\b", s_lower):
             score += 25
-        if is_default_q and re.search(r"\b(defaults?|default\s+value|default\s+is|is\s+the\s+default|defaults\s+to|is\s+on\b|is\s+off\b)\b", s_lower):
-            score += 25
+        if is_default_q:
+            if re.search(
+                r"(?:\b(?:the\s+)?default(?:\s+value|\s+setting)?(?:\s+for\s+this\s+parameter)?\s+(?:is|are)\b"
+                r"|\bis\s+the\s+default\b"
+                r"|\bdefaults?\s+to\b"
+                r"|\bwhich\s+is\s+the\s+default\b)",
+                s_lower,
+            ):
+                score += 45
+            elif re.search(r"\b(defaults?|is\s+on\b|is\s+off\b)\b", s_lower):
+                score += 25
         if is_remove_q and re.search(r"\b(removed?|deprecated|obsolete)\b", s_lower):
             score += 25
         if is_change_q and re.search(r"\b(can\s+be\s+changed|cannot\s+be\s+changed|changed|set|context|superuser|session|runtime|reset)\b", s_lower):

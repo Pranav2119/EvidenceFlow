@@ -43,6 +43,9 @@ class InMemoryCorpusDatabase:
     def get_chunk_hash(self, passage_id: str) -> Optional[str]:
         return self._hashes.get(passage_id)
 
+    def get_chunk_hashes_batch(self, passage_ids: Sequence[str]) -> Dict[str, Optional[str]]:
+        return {pid: self._hashes.get(pid) for pid in passage_ids}
+
 
 class PostgresCorpusDatabase:
     """
@@ -73,6 +76,26 @@ class PostgresCorpusDatabase:
         except Exception as e:
             logger.warning("Postgres chunk hash lookup failed for '%s': %s", passage_id, e)
             return None
+
+    def get_chunk_hashes_batch(self, passage_ids: Sequence[str]) -> Dict[str, Optional[str]]:
+        if not passage_ids:
+            return {}
+        pool = self._get_pool()
+        out: Dict[str, Optional[str]] = {pid: None for pid in passage_ids}
+        try:
+            with pool.connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT chunk_id, sha256 FROM corpus_chunks WHERE chunk_id = ANY(%s);",
+                        (list(passage_ids),),
+                    )
+                    for row in cur.fetchall():
+                        cid = row["chunk_id"] if isinstance(row, dict) else row[0]
+                        sha = row["sha256"] if isinstance(row, dict) else row[1]
+                        out[cid] = sha
+        except Exception as e:
+            logger.warning("Postgres batch chunk hash lookup failed: %s", e)
+        return out
 
 
 class QdrantCorpusDatabase:
@@ -164,8 +187,9 @@ def validate_cache_hit(
         return False, "NO_CITATIONS: cached entry lacks grounded citations", []
 
     stale_passages = []
+    parsed_citations: List[Tuple[str, str]] = []
 
-    # 4. Deterministic SHA-256 hash validation
+    # 4. Deterministic SHA-256 hash validation (batched when supported by CorpusDatabase)
     for item in cached_citations:
         pid, cached_hash = extract_citation_info(item)
         if not isinstance(pid, str) or not pid.strip():
@@ -174,7 +198,13 @@ def validate_cache_hit(
         if not isinstance(cached_hash, str) or not cached_hash.strip():
             return False, f"INVALID_CACHED_HASH: passage '{pid}' requires a nonblank stored hash", []
 
-        live_hash = db.get_chunk_hash(pid)
+        parsed_citations.append((pid, cached_hash))
+
+    batch_fn = getattr(db, "get_chunk_hashes_batch", None)
+    live_hash_map = batch_fn([pid for pid, _ in parsed_citations]) if callable(batch_fn) else None
+
+    for pid, cached_hash in parsed_citations:
+        live_hash = live_hash_map.get(pid) if live_hash_map is not None else db.get_chunk_hash(pid)
 
         # Chunk missing in live corpus (deleted/renamed)
         if live_hash is None:

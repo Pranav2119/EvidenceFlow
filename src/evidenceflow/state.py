@@ -23,11 +23,13 @@ class EvidenceFlowState(BaseModel):
     """
     # --- Input & Scope ---
     query: str = Field(description="The user's original technical question")
+    original_query: Optional[str] = Field(default=None, description="Original pre-rewrite user query for auditability")
     target_version: Optional[str] = Field(default=None, description="Explicit or inferred PostgreSQL version scope (e.g. '14', '15', '16')")
     prior_version: Optional[str] = Field(default=None, description="Prior turn version scope for cross-version comparisons")
     thread_id: str = Field(default="default_thread", description="Conversation thread identifier for checkpointer")
     turn_id: Optional[str] = Field(default=None, description="Unique UUID for current conversation turn")
     turn_number: int = Field(default=1, description="Sequential turn index within thread")
+    route_source: Optional[str] = Field(default=None, description="Execution route selected (cache, structured, compare, rag)")
 
     # --- Cache Gatekeeper Telemetry ---
     cache_hit: bool = Field(default=False, description="True if answer was served directly from verified cache with 0 LLM calls")

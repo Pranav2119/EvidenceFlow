@@ -1,0 +1,70 @@
+"""
+test_context_resolution.py: Multi-turn ConversationContext tests covering explicit overrides,
+pronoun follow-up, entity switch, comparison, version correction, reset, and thread isolation.
+"""
+
+from evidenceflow.graph.context import ConversationContext, resolve_conversation_context
+
+
+KNOWN = {"work_mem", "maintenance_work_mem", "shared_buffers"}
+
+
+def test_full_multiturn_session_contract():
+    ctx = ConversationContext(thread_id="t-1")
+
+    # Turn 1: What is work_mem in version 16?
+    ctx = resolve_conversation_context(ctx, "What is work_mem in version 16?", KNOWN)
+    assert ctx.active_entities == ["work_mem"]
+    assert ctx.active_versions == ["16"]
+    assert ctx.needs_clarification is False
+    assert ctx.original_query == "What is work_mem in version 16?"
+
+    # Turn 2: What about version 14?
+    rev_before = ctx.context_revision
+    ctx = resolve_conversation_context(ctx, "What about version 14?", KNOWN)
+    assert ctx.active_entities == ["work_mem"]
+    assert ctx.active_versions == ["14"]
+    assert ctx.context_revision > rev_before
+    assert "work_mem" in ctx.resolved_query and "14" in ctx.resolved_query
+    assert ctx.original_query == "What about version 14?"
+
+    # Turn 3: Does it apply to every operation?
+    ctx = resolve_conversation_context(ctx, "Does it apply to every operation?", KNOWN)
+    assert ctx.active_entities == ["work_mem"]
+    assert ctx.active_versions == ["14"]
+    assert "work_mem" in ctx.resolved_query
+    assert ctx.needs_clarification is False
+
+    # Turn 4: Now explain maintenance_work_mem.
+    ctx = resolve_conversation_context(ctx, "Now explain maintenance_work_mem.", KNOWN)
+    assert ctx.active_entities[0] == "maintenance_work_mem"
+    assert "work_mem" in ctx.active_entities
+
+    # Turn 5: Compare their defaults.
+    ctx = resolve_conversation_context(ctx, "Compare their defaults.", KNOWN)
+    assert ctx.needs_clarification is False
+    assert "maintenance_work_mem" in ctx.resolved_query and "work_mem" in ctx.resolved_query
+
+    # Turn 6: Actually, use version 15.
+    rev_before_corr = ctx.context_revision
+    ctx = resolve_conversation_context(ctx, "Actually, use version 15.", KNOWN)
+    assert ctx.active_versions == ["15"]
+    assert ctx.context_revision > rev_before_corr
+
+    # Turn 7: Forget earlier settings.
+    ctx = resolve_conversation_context(ctx, "Forget earlier settings.", KNOWN)
+    assert ctx.active_entities == []
+    assert ctx.active_versions == []
+    assert ctx.resolved_intent == "reset"
+
+
+def test_ambiguous_followup_without_prior_entity_requests_clarification():
+    ctx = ConversationContext(thread_id="t-empty")
+    ctx = resolve_conversation_context(ctx, "Does it require a restart?", KNOWN)
+    assert ctx.needs_clarification is True
+    ctx_cmp = resolve_conversation_context(
+        ConversationContext(thread_id="t-one", active_entities=["work_mem"]),
+        "Compare their defaults.",
+        KNOWN,
+    )
+    assert ctx_cmp.needs_clarification is True

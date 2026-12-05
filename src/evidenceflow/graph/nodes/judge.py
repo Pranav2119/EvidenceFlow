@@ -26,9 +26,11 @@ from evidenceflow.graph.nodes.verifier import (
     extract_claimed_values,
     get_equivalent_quantities,
     normalize_text,
+    split_answer_into_citation_statements,
     value_token_pattern,
     verify_statement_value_presence,
 )
+from evidenceflow.verification.typed_facts import _polarity_contradiction, detect_modality
 
 logger = logging.getLogger(__name__)
 
@@ -126,24 +128,82 @@ def evaluate_l2_deterministic(
         for p in passages
     }
 
-    # Extract claimed values from draft answer
-    claimed_values = extract_claimed_values(draft_answer)
-    all_passage_text = normalize_text(" ".join(passage_map.values()))
-
-    # Check for hallucinated values not in any cited passage
-    unsupported_values = []
-    for val in claimed_values:
-        variants = {normalize_text(candidate) for candidate in get_equivalent_quantities(val)}
-        if not any(re.search(value_token_pattern(candidate), all_passage_text) for candidate in variants):
-            unsupported_values.append(val)
-
-    if unsupported_values:
+    # Evaluate each proposition strictly against its own cited passage(s)
+    statements = split_answer_into_citation_statements(draft_answer)
+    if not statements:
         return {
             "verdict": "REJECTED",
-            "score": 0.2,
-            "reasoning": f"Draft answer asserts unsupported parameter values or quantities: {unsupported_values}.",
+            "score": 0.0,
+            "reasoning": "Draft answer lacks inline citation markers.",
             "revised_answer": None,
         }
+
+    answer_params = set(re.findall(r"\b[a-z][a-z0-9]*_[a-z0-9_]+\b", draft_answer.lower()))
+    for stmt_text, clause_cids in statements:
+        if not stmt_text:
+            continue
+        if not clause_cids:
+            return {
+                "verdict": "REJECTED",
+                "score": 0.1,
+                "reasoning": f"Draft answer contains uncited statement: '{stmt_text}'.",
+                "revised_answer": None,
+            }
+        missing_cids = [cid for cid in clause_cids if cid not in passage_map]
+        if missing_cids:
+            return {
+                "verdict": "REJECTED",
+                "score": 0.1,
+                "reasoning": f"Draft answer cites unknown passage(s): {missing_cids}.",
+                "revised_answer": None,
+            }
+        # Evaluate statement against its cited passage(s)
+        combined_cited = "\n".join(passage_map[cid] for cid in clause_cids)
+        stmt_values = extract_claimed_values(stmt_text)
+        if len(clause_cids) == 1:
+            missing_vals, val_err = verify_statement_value_presence(
+                stmt_text, combined_cited, answer_params=answer_params
+            )
+            if missing_vals or val_err:
+                return {
+                    "verdict": "REJECTED",
+                    "score": 0.2,
+                    "reasoning": f"Draft answer asserts unsupported parameter values or quantities: {missing_vals or stmt_values}. ({val_err})",
+                    "revised_answer": None,
+                }
+        else:
+            # Multi-citation statement: each claimed value must appear in at least one cited chunk
+            norm_cited = normalize_text(combined_cited)
+            unsupported = [
+                v for v in stmt_values
+                if not any(
+                    re.search(value_token_pattern(normalize_text(cand)), norm_cited)
+                    for cand in get_equivalent_quantities(v)
+                )
+            ]
+            if unsupported:
+                return {
+                    "verdict": "REJECTED",
+                    "score": 0.2,
+                    "reasoning": f"Draft answer asserts unsupported parameter values or quantities: {unsupported}.",
+                    "revised_answer": None,
+                }
+
+        pol_err = _polarity_contradiction(stmt_text, combined_cited)
+        if pol_err:
+            return {
+                "verdict": "REJECTED",
+                "score": 0.15,
+                "reasoning": f"Draft answer contradicts cited passage polarity ({pol_err}).",
+                "revised_answer": None,
+            }
+        if detect_modality(stmt_text) == "fixed" and detect_modality(combined_cited) in {"typical", "conditional"}:
+            return {
+                "verdict": "REJECTED",
+                "score": 0.25,
+                "reasoning": "Draft answer asserts fixed modality against typical or conditional evidence.",
+                "revised_answer": None,
+            }
 
     # If contradiction was detected, ensure answer mentions both or acknowledges the evolution
     if contradiction_details and contradiction_details.get("contradiction_detected"):
@@ -292,18 +352,30 @@ def l2_judge_node(
             raw_text = resp.text.strip() if resp and resp.text else ""
             cleaned = re.sub(r"^```(?:json)?\s*", "", raw_text, flags=re.MULTILINE)
             cleaned = re.sub(r"\s*```$", "", cleaned, flags=re.MULTILINE).strip()
-            data = json.loads(cleaned)
-
-            verdict_str = str(data.get("verdict", "REJECTED")).upper()
-            if verdict_str not in {"AFFIRMED", "REJECTED", "REVISED"}:
-                verdict_str = "REJECTED"
-
-            verdict_data = {
-                "verdict": verdict_str,
-                "score": float(data.get("score", 0.5)),
-                "reasoning": str(data.get("reasoning", "LLM arbitration completed.")),
-                "revised_answer": data.get("revised_answer"),
-            }
+            try:
+                data = json.loads(cleaned)
+                if not isinstance(data, dict):
+                    raise ValueError("Judge JSON must be an object")
+                verdict_str = str(data.get("verdict", "")).upper()
+                if verdict_str not in {"AFFIRMED", "REJECTED", "REVISED"}:
+                    raise ValueError(f"Invalid verdict '{verdict_str}'")
+                raw_score = float(data["score"])
+                if not (0.0 <= raw_score <= 1.0):
+                    raise ValueError(f"Out-of-range score {raw_score}")
+                verdict_data = {
+                    "verdict": verdict_str,
+                    "score": raw_score,
+                    "reasoning": str(data.get("reasoning", "LLM arbitration completed.")),
+                    "revised_answer": data.get("revised_answer"),
+                }
+            except (ValueError, TypeError, KeyError, json.JSONDecodeError) as parse_err:
+                logger.warning("LLM L2 Judge returned malformed result (%s). Failing closed.", parse_err)
+                verdict_data = {
+                    "verdict": "REJECTED",
+                    "score": 0.0,
+                    "reasoning": f"L2 Judge returned malformed output ({parse_err}); failing closed.",
+                    "revised_answer": None,
+                }
         except Exception as e:
             logger.warning("LLM L2 Judge evaluation failed (%s). Falling back to deterministic evaluation.", e)
 
