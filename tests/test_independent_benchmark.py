@@ -11,6 +11,7 @@ from evidenceflow.eval.independent import (
     IndependentEvalCase,
     RequiredClaimSpec,
     evaluate_independent_case,
+    export_sme_review_markdown,
     run_independent_suite,
     verify_dataset_provenance,
     wilson_interval,
@@ -77,6 +78,22 @@ def test_independent_100_corpus_provenance_exact() -> None:
     ]
     chunks_by_id = {c["id"]: c for c in chunks}
     assert verify_dataset_provenance(cases, chunks_by_id) == []
+
+
+def test_export_sme_review_markdown(tmp_path: Path) -> None:
+    out_md = tmp_path / "sme_review.md"
+    info = export_sme_review_markdown(
+        dataset_path=str(DATASET_250_PATH),
+        output_path=str(out_md),
+    )
+    assert info["total_cases"] == 250
+    assert info["exported_cases"] == 250
+    assert info["unreviewed_cases"] == 250
+    rendered = out_md.read_text(encoding="utf-8")
+    assert "ind_def_001" in rendered
+    assert "Gold evidence" in rendered
+    assert "[ ] Approved" in rendered
+
 
 
 def test_verify_dataset_provenance_flags_missing_chunk_or_quote() -> None:
@@ -237,4 +254,20 @@ def test_independent_250_schema_zero_overlap_and_provenance() -> None:
     ]
     chunks_by_id = {c["id"]: c for c in chunks}
     assert verify_dataset_provenance(cases, chunks_by_id) == []
+
+
+def test_export_sme_review_markdown(tmp_path: Path) -> None:
+    out_md = tmp_path / "sme_review.md"
+    info = export_sme_review_markdown(
+        dataset_path=str(DATASET_250_PATH),
+        output_path=str(out_md),
+    )
+    assert info["total_cases"] == 250
+    assert info["exported_cases"] == 250
+    assert info["unreviewed_cases"] == 250
+    rendered = out_md.read_text(encoding="utf-8")
+    assert "ind_def_001" in rendered
+    assert "Gold evidence" in rendered
+    assert "[ ] Approved" in rendered
+
 

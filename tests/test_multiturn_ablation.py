@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+import pytest
 
 from evidenceflow.eval.multiturn import (
     ABLATION_MATRIX,
@@ -153,4 +154,96 @@ def test_workflow_resets_per_turn_abstention_state_on_same_thread() -> None:
             config=cfg,
         )
         assert r2["is_abstained"] is False
+
+
+def test_run_ae_ablation_suite_checkpoint_resume_and_canonical_order(tmp_path: Path) -> None:
+    calls_by_cond: list[str] = []
+
+    def fake_run_pipeline(**kwargs):
+        calls_by_cond.append(kwargs["thread_id"].split("-")[1])
+        return SimpleNamespace(
+            thread_id=kwargs["thread_id"],
+            draft_answer="work_mem defaults to 4MB [^pg16-work-mem].",
+            is_abstained=False,
+            cache_hit=False,
+            l2_invoked=False,
+            audit_trail=[{"synthesis_mode": "llm", "prompt_tokens": 50, "candidate_tokens": 10}],
+        )
+
+    cp_dir = tmp_path / "cp"
+    with (
+        patch("evidenceflow.graph.workflow.run_pipeline", side_effect=fake_run_pipeline),
+        patch("evidenceflow.eval.multiturn.load_known_settings_vocab", return_value={"work_mem"}),
+        patch("evidenceflow.eval.multiturn._clear_ablation_neo4j_threads") as mock_clean,
+    ):
+        first = run_ae_ablation_suite(
+            sessions_path=str(SESSIONS_PATH),
+            conditions=["E"],
+            gemini_enabled=True,
+            repeats=1,
+            limit_sessions=1,
+            checkpoint_dir=str(cp_dir),
+            fail_on_fallback=True,
+        )
+        assert [c["condition_id"] for c in first["conditions"]] == ["E"]
+        assert first["conditions"][0]["llm_calls"] == 3
+        assert first["conditions"][0]["fallback_turns"] == 0
+        assert (cp_dir / "cond_E.json").exists()
+        assert mock_clean.call_count == 1
+
+        # Polluted checkpoint for A (fallback_turns > 0) must not be reused in Gemini-ON mode
+        (cp_dir / "cond_A.json").write_text(
+            json.dumps({
+                "dataset_sha256": first["dataset_sha256"],
+                "gemini_mode": "ON",
+                "condition": {"condition_id": "A", "repeats": 1, "total_sessions": 1, "fallback_turns": 1},
+            }),
+            encoding="utf-8",
+        )
+        calls_by_cond.clear()
+
+        resumed = run_ae_ablation_suite(
+            sessions_path=str(SESSIONS_PATH),
+            conditions=["E", "A"],
+            gemini_enabled=True,
+            repeats=1,
+            limit_sessions=1,
+            checkpoint_dir=str(cp_dir),
+            resume=True,
+            fail_on_fallback=True,
+        )
+        assert [c["condition_id"] for c in resumed["conditions"]] == ["A", "E"]
+        assert "E" not in calls_by_cond
+        assert "A" in calls_by_cond
+
+
+def test_run_ae_ablation_suite_fail_on_fallback_aborts_gemini_on(tmp_path: Path) -> None:
+    def fake_fallback_pipeline(**kwargs):
+        return SimpleNamespace(
+            thread_id=kwargs["thread_id"],
+            draft_answer="work_mem defaults to 4MB [^pg16-work-mem].",
+            is_abstained=False,
+            cache_hit=False,
+            l2_invoked=False,
+            audit_trail=[{"synthesis_mode": "fallback"}],
+        )
+
+    cp_dir = tmp_path / "cp_fail"
+    with (
+        patch("evidenceflow.graph.workflow.run_pipeline", side_effect=fake_fallback_pipeline),
+        patch("evidenceflow.eval.multiturn.load_known_settings_vocab", return_value={"work_mem"}),
+        patch("evidenceflow.eval.multiturn._clear_ablation_neo4j_threads"),
+    ):
+        with pytest.raises(RuntimeError, match="Gemini fallback detected"):
+            run_ae_ablation_suite(
+                sessions_path=str(SESSIONS_PATH),
+                conditions=["E"],
+                gemini_enabled=True,
+                repeats=1,
+                limit_sessions=1,
+                checkpoint_dir=str(cp_dir),
+                fail_on_fallback=True,
+            )
+    assert not (cp_dir / "cond_E.json").exists()
+
 
