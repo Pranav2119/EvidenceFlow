@@ -7,6 +7,7 @@ from evidenceflow.observability.metrics import (
     PricingSchedule,
     StageTimingRecord,
     compute_usage_cost,
+    summarize_state_observability,
     summarize_trace_metrics,
     timed,
 )
@@ -16,6 +17,7 @@ __all__ = [
     "PricingSchedule",
     "StageTimingRecord",
     "compute_usage_cost",
+    "summarize_state_observability",
     "summarize_trace_metrics",
     "timed",
 ]

@@ -7,7 +7,7 @@ from contextlib import contextmanager
 import logging
 import math
 from time import perf_counter_ns
-from typing import Callable, Dict, Iterator, List, Literal, Optional, Sequence
+from typing import Any, Callable, Dict, Iterator, List, Literal, Optional, Sequence
 from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
@@ -152,3 +152,68 @@ def summarize_trace_metrics(
         "cost_per_useful_answer_usd": cost_per_useful,
         "stage_quantiles_ms": stage_quantiles,
     }
+
+
+def summarize_state_observability(
+    audit_trail: Sequence[Dict[str, Any]],
+    *,
+    trace_id: str = "trace",
+    cache_hit: bool = False,
+    useful_correct_answers: int = 0,
+    pricing: Optional[PricingSchedule] = None,
+) -> Dict[str, object]:
+    """
+    Converts workflow audit_trail entries into StageTimingRecord and ModelUsageRecord
+    objects and returns summarize_trace_metrics output without defaulting unknown tokens to 0.
+    """
+    stage_timings: List[StageTimingRecord] = []
+    usage_records: List[ModelUsageRecord] = []
+
+    for step in audit_trail:
+        if not isinstance(step, dict):
+            continue
+        stage = str(step.get("node") or "unknown")
+        lat = step.get("latency_ms")
+        if isinstance(lat, (int, float)) and not isinstance(lat, bool) and lat >= 0.0:
+            st_status: Literal["ok", "error"] = "error" if step.get("llm_status") == "error" else "ok"
+            stage_timings.append(StageTimingRecord(stage=stage, status=st_status, latency_ms=float(lat)))
+
+        usage_source = step.get("usage_source")
+        if usage_source in {"provider", "unknown"}:
+            in_tok = step.get("prompt_tokens") if "prompt_tokens" in step else None
+            out_tok = step.get("candidate_tokens") if "candidate_tokens" in step else None
+            rec = ModelUsageRecord(
+                trace_id=trace_id,
+                node=stage,
+                provider=str(step.get("provider") or "google"),
+                model=str(step.get("model") or "unknown"),
+                input_tokens=int(in_tok) if isinstance(in_tok, int) and not isinstance(in_tok, bool) else None,
+                output_tokens=int(out_tok) if isinstance(out_tok, int) and not isinstance(out_tok, bool) else None,
+                retry_count=int(step.get("retry_count") or 0),
+                latency_ms=float(lat) if isinstance(lat, (int, float)) and lat >= 0.0 else 0.0,
+                usage_source=usage_source,
+                cache_hit=False,
+                status="error" if step.get("llm_status") == "error" else "ok",
+            )
+            usage_records.append(compute_usage_cost(rec, pricing))
+
+    if cache_hit and not usage_records:
+        usage_records.append(
+            compute_usage_cost(
+                ModelUsageRecord(
+                    trace_id=trace_id,
+                    node="cache_gatekeeper",
+                    provider="none",
+                    model="cache",
+                    input_tokens=0,
+                    output_tokens=0,
+                    latency_ms=0.0,
+                    usage_source="none",
+                    cache_hit=True,
+                    status="ok",
+                ),
+                pricing,
+            )
+        )
+
+    return summarize_trace_metrics(usage_records, stage_timings, useful_correct_answers=useful_correct_answers)

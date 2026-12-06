@@ -1,0 +1,284 @@
+{
+  "gemini_mode": "OFF",
+  "enable_cache": true,
+  "enable_fast_path": true,
+  "items_per_concurrency": 18,
+  "runs": [
+    {
+      "concurrency": 1,
+      "total_requests": 18,
+      "errors": 0,
+      "error_rate": 0.0,
+      "wall_seconds": 6.2488,
+      "throughput_rps": 2.88,
+      "routes": {
+        "structured": {
+          "count": 2,
+          "p50_ms": 1902.771,
+          "p95_ms": 3521.809,
+          "p99_ms": 3665.723
+        },
+        "compare": {
+          "count": 1,
+          "p50_ms": 157.216,
+          "p95_ms": 157.216,
+          "p99_ms": 157.216
+        },
+        "answered": {
+          "count": 1,
+          "p50_ms": 1932.953,
+          "p95_ms": 1932.953,
+          "p99_ms": 1932.953
+        },
+        "refused": {
+          "count": 6,
+          "p50_ms": 24.239,
+          "p95_ms": 26.967,
+          "p99_ms": 27.296
+        },
+        "cache": {
+          "count": 8,
+          "p50_ms": 25.568,
+          "p95_ms": 30.752,
+          "p99_ms": 31.649
+        }
+      },
+      "stage_quantiles_ms": {
+        "input_guardrail": {
+          "count": 18,
+          "p50_ms": 0.15,
+          "p95_ms": 0.357
+        },
+        "cache_gatekeeper": {
+          "count": 12,
+          "p50_ms": 2.06,
+          "p95_ms": 12.114
+        },
+        "structured_router": {
+          "count": 3,
+          "p50_ms": 59.698,
+          "p95_ms": 2917.04
+        },
+        "verifier": {
+          "count": 4,
+          "p50_ms": 3.112,
+          "p95_ms": 16.526
+        },
+        "judge": {
+          "count": 1,
+          "p50_ms": 1.038,
+          "p95_ms": 1.038
+        },
+        "planner": {
+          "count": 1,
+          "p50_ms": 0.122,
+          "p95_ms": 0.122
+        },
+        "retriever": {
+          "count": 1,
+          "p50_ms": 1821.821,
+          "p95_ms": 1821.821
+        },
+        "contradiction_analyst": {
+          "count": 1,
+          "p50_ms": 0.305,
+          "p95_ms": 0.305
+        },
+        "answer_writer": {
+          "count": 1,
+          "p50_ms": 3.916,
+          "p95_ms": 3.916
+        },
+        "abstention": {
+          "count": 6,
+          "p50_ms": 0.017,
+          "p95_ms": 0.039
+        }
+      }
+    },
+    {
+      "concurrency": 5,
+      "total_requests": 18,
+      "errors": 0,
+      "error_rate": 0.0,
+      "wall_seconds": 0.742,
+      "throughput_rps": 24.26,
+      "routes": {
+        "structured": {
+          "count": 3,
+          "p50_ms": 214.49,
+          "p95_ms": 268.0,
+          "p99_ms": 272.757
+        },
+        "compare": {
+          "count": 2,
+          "p50_ms": 455.666,
+          "p95_ms": 554.617,
+          "p99_ms": 563.413
+        },
+        "answered": {
+          "count": 2,
+          "p50_ms": 502.975,
+          "p95_ms": 563.352,
+          "p99_ms": 568.719
+        },
+        "refused": {
+          "count": 6,
+          "p50_ms": 91.686,
+          "p95_ms": 106.223,
+          "p99_ms": 107.593
+        },
+        "cache": {
+          "count": 5,
+          "p50_ms": 89.521,
+          "p95_ms": 108.991,
+          "p99_ms": 109.524
+        }
+      },
+      "stage_quantiles_ms": {
+        "input_guardrail": {
+          "count": 18,
+          "p50_ms": 0.127,
+          "p95_ms": 0.373
+        },
+        "cache_gatekeeper": {
+          "count": 12,
+          "p50_ms": 0.201,
+          "p95_ms": 15.76
+        },
+        "structured_router": {
+          "count": 5,
+          "p50_ms": 73.86,
+          "p95_ms": 269.047
+        },
+        "verifier": {
+          "count": 7,
+          "p50_ms": 2.292,
+          "p95_ms": 10.992
+        },
+        "judge": {
+          "count": 2,
+          "p50_ms": 1.786,
+          "p95_ms": 2.218
+        },
+        "planner": {
+          "count": 2,
+          "p50_ms": 0.067,
+          "p95_ms": 0.075
+        },
+        "retriever": {
+          "count": 2,
+          "p50_ms": 186.476,
+          "p95_ms": 188.154
+        },
+        "contradiction_analyst": {
+          "count": 2,
+          "p50_ms": 0.045,
+          "p95_ms": 0.048
+        },
+        "answer_writer": {
+          "count": 2,
+          "p50_ms": 2.336,
+          "p95_ms": 2.686
+        },
+        "abstention": {
+          "count": 6,
+          "p50_ms": 0.016,
+          "p95_ms": 0.019
+        }
+      }
+    },
+    {
+      "concurrency": 10,
+      "total_requests": 18,
+      "errors": 0,
+      "error_rate": 0.0,
+      "wall_seconds": 0.66,
+      "throughput_rps": 27.27,
+      "routes": {
+        "structured": {
+          "count": 4,
+          "p50_ms": 350.143,
+          "p95_ms": 371.941,
+          "p99_ms": 373.512
+        },
+        "compare": {
+          "count": 3,
+          "p50_ms": 437.728,
+          "p95_ms": 467.497,
+          "p99_ms": 470.144
+        },
+        "answered": {
+          "count": 3,
+          "p50_ms": 543.124,
+          "p95_ms": 550.617,
+          "p99_ms": 551.283
+        },
+        "refused": {
+          "count": 6,
+          "p50_ms": 114.601,
+          "p95_ms": 138.271,
+          "p99_ms": 139.104
+        },
+        "cache": {
+          "count": 2,
+          "p50_ms": 154.726,
+          "p95_ms": 189.84,
+          "p99_ms": 192.961
+        }
+      },
+      "stage_quantiles_ms": {
+        "input_guardrail": {
+          "count": 18,
+          "p50_ms": 0.15,
+          "p95_ms": 0.333
+        },
+        "cache_gatekeeper": {
+          "count": 12,
+          "p50_ms": 0.128,
+          "p95_ms": 8.582
+        },
+        "structured_router": {
+          "count": 7,
+          "p50_ms": 85.726,
+          "p95_ms": 136.047
+        },
+        "verifier": {
+          "count": 10,
+          "p50_ms": 1.957,
+          "p95_ms": 7.633
+        },
+        "judge": {
+          "count": 3,
+          "p50_ms": 1.36,
+          "p95_ms": 1.368
+        },
+        "planner": {
+          "count": 3,
+          "p50_ms": 0.061,
+          "p95_ms": 0.064
+        },
+        "retriever": {
+          "count": 3,
+          "p50_ms": 146.459,
+          "p95_ms": 175.601
+        },
+        "contradiction_analyst": {
+          "count": 3,
+          "p50_ms": 0.036,
+          "p95_ms": 0.038
+        },
+        "answer_writer": {
+          "count": 3,
+          "p50_ms": 1.372,
+          "p95_ms": 1.608
+        },
+        "abstention": {
+          "count": 6,
+          "p50_ms": 0.015,
+          "p95_ms": 0.017
+        }
+      }
+    }
+  ]
+}

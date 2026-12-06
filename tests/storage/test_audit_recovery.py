@@ -8,6 +8,7 @@ from evidenceflow.observability.metrics import (
     PricingSchedule,
     StageTimingRecord,
     compute_usage_cost,
+    summarize_state_observability,
     summarize_trace_metrics,
     timed,
 )
@@ -147,3 +148,39 @@ def test_usage_cost_never_defaults_unknown_tokens_to_zero():
     assert summary["unknown_usage_calls"] == 1
     assert summary["total_cost_complete_usd"] is None
     assert summary["cost_per_useful_answer_usd"] is None
+
+
+def test_summarize_state_observability_from_audit_trail():
+    pricing = PricingSchedule(
+        pricing_revision="2026-12",
+        input_usd_per_1m=0.10,
+        output_usd_per_1m=0.40,
+    )
+    audit = [
+        {"node": "planner", "latency_ms": 1.2},
+        {
+            "node": "answer_writer",
+            "latency_ms": 420.5,
+            "provider": "google",
+            "model": "gemini-3.5-flash-lite",
+            "usage_source": "provider",
+            "prompt_tokens": 200,
+            "candidate_tokens": 40,
+            "retry_count": 0,
+            "llm_status": "ok",
+        },
+        {
+            "node": "judge",
+            "latency_ms": 110.0,
+            "provider": "google",
+            "model": "gemini-3.5-flash-lite",
+            "usage_source": "unknown",
+            "retry_count": 0,
+            "llm_status": "error",
+        },
+    ]
+    summary = summarize_state_observability(audit, trace_id="tr-1", useful_correct_answers=1, pricing=pricing)
+    assert summary["total_model_calls"] == 2
+    assert summary["unknown_usage_calls"] == 1
+    assert summary["total_cost_complete_usd"] is None
+    assert set(summary["stage_quantiles_ms"].keys()) == {"planner", "answer_writer", "judge"}

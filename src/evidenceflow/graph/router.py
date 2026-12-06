@@ -44,7 +44,8 @@ def classify_intent(
 ) -> IntentType:
     """
     Classifies query intent into exact_fact, comparison, or explanation.
-    Ambiguous or open-ended explanatory questions default safely to 'explanation'.
+    Ambiguous, compound multi-clause, or open-ended questions default safely to 'explanation'
+    so the structured fast path never drops secondary caveats or requested attributes.
     """
     q_low = query.lower().strip()
     versions = list(requested_versions or [])
@@ -55,7 +56,16 @@ def classify_intent(
         return "comparison"
 
     has_param = bool(re.search(r"\b[a-z][a-z0-9]*_[a-z0-9_]+\b", q_low))
-    is_open_ended = bool(re.search(r"\b(?:why|explain|how\s+does|interact|impact|trade[- ]?off|tune|recommend)\b", q_low))
+    is_open_ended = bool(
+        re.search(
+            r"\b(?:why|explain|how\s+(?:does|much|many)|interact|impact|trade[- ]?off|tune|recommend|"
+            r"allowed\s+values?|valid\s+values?|signif(?:y|ies)|disables?|overrid(?:e|den)|fall\s+back|"
+            r"confirm\s+that|repeat\s+that)\b"
+            r"|\band\s+(?:(?:on|in|for|under|with)\s+)?(?:what|where|when|how|which|why|can|does|is|are|do)\b"
+            r"|\bwhen\b.*\bdefault\b",
+            q_low,
+        )
+    )
     asks_fact_attr = bool(
         re.search(r"\b(?:default|defaults|minimum|min|maximum|max|restart|reload|what\s+is)\b", q_low)
     )

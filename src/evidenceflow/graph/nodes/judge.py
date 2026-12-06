@@ -331,11 +331,17 @@ def l2_judge_node(
 
     verdict_data: Optional[Dict[str, Any]] = None
     token_usage: Dict[str, int] = {}
+    llm_attempted = False
+    llm_status = "skipped"
+    usage_source = "none"
+    used_model = "deterministic"
 
     if client:
+        llm_attempted = True
         try:
             settings = get_settings()
             model_name = model_override or getattr(settings, "GEMINI_MODEL", "gemini-2.5-flash")
+            used_model = model_name
             prompt = build_judge_prompt(
                 query=query,
                 draft_answer=draft_answer,
@@ -348,7 +354,9 @@ def l2_judge_node(
                 model=model_name,
                 contents=prompt,
             )
+            llm_status = "ok"
             token_usage = extract_gemini_token_usage(resp)
+            usage_source = "provider" if token_usage else "unknown"
             raw_text = resp.text.strip() if resp and resp.text else ""
             cleaned = re.sub(r"^```(?:json)?\s*", "", raw_text, flags=re.MULTILINE)
             cleaned = re.sub(r"\s*```$", "", cleaned, flags=re.MULTILINE).strip()
@@ -377,6 +385,8 @@ def l2_judge_node(
                     "revised_answer": None,
                 }
         except Exception as e:
+            llm_status = "error"
+            usage_source = "unknown"
             logger.warning("LLM L2 Judge evaluation failed (%s). Falling back to deterministic evaluation.", e)
 
     # 3. Deterministic Fallback if LLM unavailable or failed
@@ -410,6 +420,11 @@ def l2_judge_node(
         "l2_verdict": verdict,
         "l2_score": score,
         "l2_reasoning": reasoning,
+        "provider": "google" if llm_attempted else "none",
+        "model": used_model if llm_attempted else "deterministic",
+        "usage_source": usage_source,
+        "retry_count": 0,
+        "llm_status": llm_status,
         **token_usage,
     }
 

@@ -252,16 +252,26 @@ def contradiction_analyst_node(state: EvidenceFlowState) -> Dict[str, Any]:
 
     settings = get_settings()
     api_key = getattr(settings, "GEMINI_API_KEY", None)
+    model_name = getattr(settings, "GEMINI_MODEL", "gemini-2.5-flash")
+    llm_attempted = False
+    llm_status = "skipped"
+    usage_source = "none"
 
     # If comparative query or multi-version retrieved evidence, run analysis
     if has_multi_versions or is_comparative_query:
         if api_key and len(api_key) > 15 and "placeholder" not in api_key.lower():
+            llm_attempted = True
             llm_result = analyze_with_llm(query, passages, api_key)
             if llm_result:
+                llm_status = "ok"
                 token_usage = llm_result.pop("_token_usage", {}) or {}
+                usage_source = "provider" if token_usage else "unknown"
                 rel_type = llm_result.get("relationship_type", "NO_CONTRADICTION")
                 contradiction_detected = rel_type in {"SUPERSEDES", "CONTRADICTS"} or bool(llm_result.get("contradiction_detected", False))
                 details = llm_result
+            else:
+                llm_status = "error"
+                usage_source = "unknown"
 
         # If LLM didn't produce result, use deterministic analysis
         if details is None:
@@ -297,6 +307,11 @@ def contradiction_analyst_node(state: EvidenceFlowState) -> Dict[str, Any]:
         "contradiction_detected": contradiction_detected,
         "relationship_type": rel_type,
         "latency_ms": elapsed_ms,
+        "provider": "google" if llm_attempted else "none",
+        "model": model_name if llm_attempted else "deterministic",
+        "usage_source": usage_source,
+        "retry_count": 0,
+        "llm_status": llm_status,
         "details": details,
         **token_usage,
     }
