@@ -19,6 +19,7 @@ from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, TypeVar
 import httpx
 from pydantic import BaseModel, Field
 from mcp.server.fastmcp import FastMCP
+from evidenceflow.mcp.auth import run_mcp_server_with_transport_guard
 
 # Configure logging exclusively to sys.stderr to avoid corrupting stdio JSON-RPC transport
 logging.basicConfig(
@@ -406,9 +407,8 @@ async def check_version_eol_status(major_version: str) -> Dict[str, Any]:
 
 
 def main():
-    """Runs the external metadata FastMCP server over stdio transport."""
-    logger.info("Starting external-metadata-mcp server on stdio transport...")
-    mcp.run(transport="stdio")
+    """Runs the external metadata FastMCP server with transport security validation."""
+    run_mcp_server_with_transport_guard(mcp, "external-metadata-mcp", logger)
 
 
 if __name__ == "__main__":

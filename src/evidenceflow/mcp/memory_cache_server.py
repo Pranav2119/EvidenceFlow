@@ -26,6 +26,13 @@ from evidenceflow.graph.nodes.cache_gatekeeper import get_cache_manager, get_cor
 from evidenceflow.graph.nodes.answer_writer import extract_citations
 from evidenceflow.graph.nodes.verifier import verifier_node
 from evidenceflow.guardrails.input_guardrail import INJECTION_PATTERNS, input_guardrail_node
+from evidenceflow.mcp.auth import (
+    MCPAuthPrincipal,
+    authorize_mcp_call,
+    check_and_bind_thread_access,
+    run_mcp_server_with_transport_guard,
+    verify_mcp_token,
+)
 from evidenceflow.memory.graph_client import (
     get_session_history,
     record_turn as neo4j_record_turn,
@@ -115,8 +122,8 @@ def _log_audit_step(
 
 def require_role(allowed_roles: Set[str], operation: str):
     """
-    Decorator enforcing role-based tool execution boundaries.
-    Rejects unauthorized caller roles with a structured PermissionDenied error.
+    Decorator enforcing role-based and (when non-local/production/enabled) token-authenticated
+    principal authorization for MCP tool execution.
     """
     def decorator(func):
         @functools.wraps(func)
@@ -124,38 +131,48 @@ def require_role(allowed_roles: Set[str], operation: str):
             t0 = time.perf_counter()
             import inspect
             caller_role = None
+            caller_id = None
+            auth_token = None
             try:
                 sig = inspect.signature(func)
                 bound = sig.bind(*args, **kwargs)
                 bound.apply_defaults()
                 caller_role = bound.arguments.get("caller_role")
+                caller_id = bound.arguments.get("caller_id")
+                auth_token = bound.arguments.get("auth_token")
             except Exception:
                 caller_role = kwargs.get("caller_role")
+                caller_id = kwargs.get("caller_id")
+                auth_token = kwargs.get("auth_token")
 
-            role_str = (caller_role or "").strip().lower()
-            if role_str not in allowed_roles:
+            principal, auth_error, effective_role = authorize_mcp_call(
+                allowed_roles,
+                operation,
+                caller_role=caller_role,
+                caller_id=caller_id,
+                auth_token=auth_token,
+            )
+            if auth_error is not None:
                 elapsed_ms = (time.perf_counter() - t0) * 1000.0
-                err_msg = f"PermissionDenied: {caller_role or 'anonymous'} cannot {operation}"
-                logger.warning("Access Denied: role '%s' attempted to %s", caller_role, operation)
+                logger.warning("Access Denied (%s): role='%s' op='%s'", auth_error["status"], effective_role, operation)
                 _log_audit_step(
-                    caller_role=caller_role or "anonymous",
+                    caller_role=effective_role,
                     operation=operation,
-                    status="permission_denied",
+                    status=auth_error["status"],
                     latency_ms=elapsed_ms,
-                    error=err_msg,
+                    details={"principal_id": principal.principal_id} if principal else None,
+                    error=auth_error["error"],
                 )
-                return {
-                    "status": "permission_denied",
-                    "error": err_msg,
-                }
+                return auth_error
 
             result = func(*args, **kwargs)
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             _log_audit_step(
-                caller_role=role_str,
+                caller_role=effective_role,
                 operation=operation,
                 status=result["status"],
                 latency_ms=elapsed_ms,
+                details={"principal_id": principal.principal_id} if principal else None,
                 error=result.get("error"),
             )
             return result
@@ -172,6 +189,12 @@ def _cache_rejection(reason: str) -> Dict[str, Any]:
     return {"status": "rejected", "error": reason}
 
 
+def _principal_from_token(auth_token: Optional[str]) -> Optional[MCPAuthPrincipal]:
+    if auth_token and isinstance(auth_token, str) and auth_token.strip():
+        return verify_mcp_token(auth_token)
+    return None
+
+
 @mcp.tool()
 @require_role(ALLOWED_CACHE_READ_ROLES, "read cache")
 def lookup_cache(
@@ -179,14 +202,17 @@ def lookup_cache(
     version: str = "16",
     caller_role: str = "cache_gatekeeper",
     caller_id: str = "default_caller",
+    auth_token: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Look up an exact cached response and validate its live evidence hashes.
     Allowed roles: cache_gatekeeper, planner, orchestrator, admin.
     """
     started = time.perf_counter()
+    principal = _principal_from_token(auth_token)
+    cache_intent = f"query|principal:{principal.principal_id}" if principal is not None else "query"
     cm = get_cache_manager()
-    res = cm.lookup(query=query, target_versions=version)
+    res = cm.lookup(query=query, target_versions=version, intent=cache_intent)
     if res.hit:
         if not res.answer or not res.answer.strip():
             valid, reason, stale = False, "INVALID_ANSWER: cached answer is empty", []
@@ -230,12 +256,15 @@ def write_cache(
     version: str = "16",
     caller_role: str = "cache_gatekeeper",
     caller_id: str = "default_caller",
+    auth_token: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Validate input, live versioned evidence, and deterministic answer checks before L1 storage.
     RESTRICTED ROLE: Only cache_gatekeeper and admin may commit to cache.
     Attempts from retriever, answer_writer, or planner are strictly rejected.
     """
+    principal = _principal_from_token(auth_token)
+    cache_intent = f"query|principal:{principal.principal_id}" if principal is not None else "query"
     cm = get_cache_manager()
 
     # Handle dictionary passed as answer or payload (convenience pattern)
@@ -322,6 +351,7 @@ def write_cache(
         answer=ans_text,
         citations=parsed_citations,
         target_versions=[version],
+        intent=cache_intent,
     )
 
     return {
@@ -343,11 +373,16 @@ def query_entity_graph(
     entity_name: Optional[str] = None,
     caller_role: str = "planner",
     caller_id: str = "default_caller",
+    auth_token: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Query the Neo4j conversational memory graph for conversation history and resolved entities.
     Allowed roles: planner, memory_resolver, orchestrator, analyst, admin.
     """
+    principal = _principal_from_token(auth_token)
+    thread_err = check_and_bind_thread_access(principal, thread_id)
+    if thread_err is not None:
+        return thread_err
     try:
         history = get_session_history(thread_id=thread_id)
         return {
@@ -373,6 +408,7 @@ def commit_turn_memory(
     turn_data: Dict[str, Any],
     caller_role: str = "memory_curator",
     caller_id: str = "default_caller",
+    auth_token: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Commit a conversation turn, resolved entities, and verified claims to Neo4j graph memory.
@@ -381,6 +417,10 @@ def commit_turn_memory(
     """
     turn_id = turn_data.get("turn_id") or str(uuid.uuid4())
     thread_id = turn_data.get("thread_id", "default_thread")
+    principal = _principal_from_token(auth_token)
+    thread_err = check_and_bind_thread_access(principal, thread_id)
+    if thread_err is not None:
+        return thread_err
     turn_number = turn_data.get("turn_number", 1)
     question = turn_data.get("question", "")
     version_scope = turn_data.get("version_scope")
@@ -420,7 +460,10 @@ def commit_turn_memory(
         }
 
 
+def main() -> None:
+    """Runs the memory-cache FastMCP server with transport security validation."""
+    run_mcp_server_with_transport_guard(mcp, "memory-cache-mcp", logger)
+
+
 if __name__ == "__main__":
-    # Start FastMCP server on stdio transport
-    logger.info("Starting memory-cache-mcp server on stdio transport...")
-    mcp.run(transport="stdio")
+    main()
