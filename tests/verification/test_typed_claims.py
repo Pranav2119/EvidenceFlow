@@ -250,3 +250,19 @@ def test_verifier_node_rejects_modality_and_polarity_counterexamples():
     res2 = verifier_node(state_polarity)
     assert res2["is_abstained"] is True
     assert res2["abstention_code"] == "VALUE_MISMATCH"
+
+
+def test_polarity_check_allows_contrastive_clause_and_not_others():
+    """Contrastive 'and not others' on role objects must not trigger false NEGATION_CONTRADICTION on 'allows'."""
+    from evidenceflow.verification.typed_facts import _polarity_contradiction
+
+    ev = (
+        "This allows inheritance of some roles and not others because the members' inheritance status "
+        "is set at GRANT time."
+    )
+    claim_ok = "The GRANT ... WITH INHERIT clause allows inheritance of specific roles without applying it to others."
+    assert _polarity_contradiction(claim_ok, ev) is None
+
+    claim_bad = "The GRANT ... WITH INHERIT clause does not allow inheritance of roles."
+    assert _polarity_contradiction(claim_bad, ev) == "NEGATION_CONTRADICTION"
+

@@ -66,7 +66,8 @@ def build_grounded_prompt(
         f"2. Do NOT invent, assume, or extrapolate any values, units, or parameter settings.\n"
         f"3. If the provided passages do not contain the answer, respond: 'Insufficient evidence in the documentation.'\n"
         f"4. For comparative questions across versions (e.g. 'Is it the same in 16?', 'Did it change?'):\n"
-        f"   Answer with the documented value for the target version and cite its passage chunk. If an earlier version's passage is present, compare them; otherwise state the target version's value directly and note that the earlier version cannot be confirmed from the retrieved text. Do NOT abstain when the target version's passage contains the answer.\n\n"
+        f"   Answer with the documented value for the target version and cite its passage chunk. If an earlier version's passage is present, compare them; otherwise state the target version's value directly and note that the earlier version cannot be confirmed from the retrieved text. Do NOT abstain when the target version's passage contains the answer.\n"
+        f"5. End every sentence with its citation [^chunk_id] (or cite all relevant chunks [^id1, ^id2] when combining values from multiple parameters or versions in one sentence). Do NOT write trailing uncited text or summaries after your final [^chunk_id].\n\n"
         f"{analysis_context}"
         f"USER QUESTION: {query}\n"
         f"POSTGRESQL VERSION SCOPE: {version}\n\n"
@@ -234,7 +235,10 @@ def deterministic_fallback_answer(
     for idx, s in enumerate(substantive):
         score = 0
         s_lower = s.lower()
-        if is_restart_q and re.search(r"\b(restart|reload|postmaster|sighup|server\s+restart|configuration\s+file)\b", s_lower):
+        if is_restart_q and re.search(
+            r"\b(restart|reload|postmaster|sighup|server\s+restart|server\s+start|configuration\s+file)\b",
+            s_lower,
+        ):
             score += 25
         if is_per_table_q and re.search(r"\b(per[\s-]table|table|tables|relation|relations)\b", s_lower):
             score += 25

@@ -26,6 +26,10 @@ COMPARE_PRIOR_RE = re.compile(
     r"\b(?:compare\s+(?:their|both|those|these)|both\s+(?:settings?|parameters?))\b",
     re.IGNORECASE,
 )
+ELLIPTIC_SWITCH_RE = re.compile(
+    r"^\s*(?:what\s+about|how\s+about|and(?:\s+what\s+about)?)\b",
+    re.IGNORECASE,
+)
 
 
 class ConversationContext(BaseModel):
@@ -39,6 +43,7 @@ class ConversationContext(BaseModel):
     active_entities: list[str] = Field(default_factory=list)
     active_versions: list[str] = Field(default_factory=list)
     resolved_intent: Optional[str] = None
+    primary_intent: Optional[str] = None
     context_revision: int = 0
     evidence_ids: list[str] = Field(default_factory=list)
     needs_clarification: bool = False
@@ -86,6 +91,7 @@ def resolve_conversation_context(
             active_entities=[],
             active_versions=[],
             resolved_intent="reset",
+            primary_intent=None,
             context_revision=ctx.context_revision + 1,
             evidence_ids=[],
             needs_clarification=False,
@@ -111,6 +117,8 @@ def resolve_conversation_context(
     resolved_query = cleaned
     needs_clarification = False
 
+    carried_default = (ctx.primary_intent == "default") or (ctx.resolved_intent == "default")
+
     if explicit_entities:
         # Preserve up to 2 recent distinct entities for follow-up comparison ("Compare their defaults")
         merged = list(explicit_entities)
@@ -118,9 +126,12 @@ def resolve_conversation_context(
             if prior_e not in merged:
                 merged.append(prior_e)
         new_entities = merged[:2]
-        if new_versions and explicit_ver is None and len(new_versions) == 1:
+        if attr is None and carried_default and ELLIPTIC_SWITCH_RE.search(cleaned):
+            ver_clause = f" in PostgreSQL {new_versions[0]}" if len(new_versions) == 1 else ""
+            resolved_query = f"Regarding the default value of {explicit_entities[0]}{ver_clause}: {cleaned}"
+        elif new_versions and explicit_ver is None and len(new_versions) == 1:
             resolved_query = f"{cleaned} (PostgreSQL {new_versions[0]})"
-        elif explicit_entities != ctx.active_entities:
+        if explicit_entities != ctx.active_entities:
             new_revision += 1
     elif COMPARE_PRIOR_RE.search(cleaned):
         if len(ctx.active_entities) >= 2:
@@ -133,7 +144,10 @@ def resolve_conversation_context(
         corr_match or is_follow_up_query(cleaned) or len(cleaned.split()) <= 8
     ):
         target_entity = ctx.active_entities[0]
-        resolved_query = f"Regarding {target_entity} in PostgreSQL {explicit_ver}: {cleaned}"
+        if attr is None and carried_default:
+            resolved_query = f"Regarding the default value of {target_entity} in PostgreSQL {explicit_ver}: {cleaned}"
+        else:
+            resolved_query = f"Regarding {target_entity} in PostgreSQL {explicit_ver}: {cleaned}"
     elif is_follow_up_query(cleaned):
         if len(ctx.active_entities) == 1:
             target_entity = ctx.active_entities[0]
@@ -142,12 +156,19 @@ def resolve_conversation_context(
         else:
             needs_clarification = True
 
+    next_primary = ctx.primary_intent
+    if attr == "default" or (explicit_entities and attr is not None):
+        next_primary = attr
+    elif explicit_entities and attr is None and not ELLIPTIC_SWITCH_RE.search(cleaned):
+        next_primary = None
+
     return ConversationContext(
         thread_id=ctx.thread_id,
         principal_id=ctx.principal_id,
         active_entities=new_entities,
         active_versions=new_versions,
         resolved_intent=attr or ctx.resolved_intent,
+        primary_intent=next_primary,
         context_revision=new_revision,
         evidence_ids=list(ctx.evidence_ids) if new_revision == ctx.context_revision else [],
         needs_clarification=needs_clarification,

@@ -1,0 +1,128 @@
+{
+  "dataset_file": "multiturn_sessions_30.json",
+  "dataset_version": "1.0.0",
+  "dataset_sha256": "cd087b07c85e3f650f9e4f5379d1a63548c7f189ede18a79ca35d32243f14750",
+  "gemini_mode": "OFF",
+  "conditions": [
+    {
+      "condition_id": "A",
+      "name": "Stateless",
+      "flags": {
+        "context": false,
+        "checkpoint": false,
+        "neo4j": false,
+        "cache": false
+      },
+      "repeats": 2,
+      "total_sessions": 60,
+      "full_sessions_passed": 0,
+      "full_session_accuracy": 0.0,
+      "total_turns": 194,
+      "turn_decision_accuracy": 0.5567,
+      "turn_full_accuracy": 0.4536,
+      "cross_thread_leaks": 0,
+      "cache_hits": 0,
+      "cache_hit_rate": 0.0,
+      "latency_p50_ms": 101.12,
+      "latency_p95_ms": 162.79,
+      "total_prompt_tokens": 0,
+      "total_completion_tokens": 0
+    },
+    {
+      "condition_id": "B",
+      "name": "In-Process Context",
+      "flags": {
+        "context": true,
+        "checkpoint": false,
+        "neo4j": false,
+        "cache": false
+      },
+      "repeats": 2,
+      "total_sessions": 60,
+      "full_sessions_passed": 52,
+      "full_session_accuracy": 0.8667,
+      "total_turns": 194,
+      "turn_decision_accuracy": 0.9588,
+      "turn_full_accuracy": 0.9588,
+      "cross_thread_leaks": 0,
+      "cache_hits": 0,
+      "cache_hit_rate": 0.0,
+      "latency_p50_ms": 124.37,
+      "latency_p95_ms": 189.52,
+      "total_prompt_tokens": 0,
+      "total_completion_tokens": 0
+    },
+    {
+      "condition_id": "C",
+      "name": "Checkpointed Context",
+      "flags": {
+        "context": true,
+        "checkpoint": true,
+        "neo4j": false,
+        "cache": false
+      },
+      "repeats": 2,
+      "total_sessions": 60,
+      "full_sessions_passed": 52,
+      "full_session_accuracy": 0.8667,
+      "total_turns": 194,
+      "turn_decision_accuracy": 0.9588,
+      "turn_full_accuracy": 0.9588,
+      "cross_thread_leaks": 0,
+      "cache_hits": 0,
+      "cache_hit_rate": 0.0,
+      "latency_p50_ms": 866.08,
+      "latency_p95_ms": 2355.45,
+      "total_prompt_tokens": 0,
+      "total_completion_tokens": 0
+    },
+    {
+      "condition_id": "D",
+      "name": "Context + Neo4j Graph",
+      "flags": {
+        "context": true,
+        "checkpoint": true,
+        "neo4j": true,
+        "cache": false
+      },
+      "repeats": 2,
+      "total_sessions": 60,
+      "full_sessions_passed": 52,
+      "full_session_accuracy": 0.8667,
+      "total_turns": 194,
+      "turn_decision_accuracy": 0.9588,
+      "turn_full_accuracy": 0.9588,
+      "cross_thread_leaks": 0,
+      "cache_hits": 0,
+      "cache_hit_rate": 0.0,
+      "latency_p50_ms": 1251.98,
+      "latency_p95_ms": 3041.53,
+      "total_prompt_tokens": 0,
+      "total_completion_tokens": 0
+    },
+    {
+      "condition_id": "E",
+      "name": "Full + Validated Cache",
+      "flags": {
+        "context": true,
+        "checkpoint": true,
+        "neo4j": true,
+        "cache": true
+      },
+      "repeats": 2,
+      "total_sessions": 60,
+      "full_sessions_passed": 52,
+      "full_session_accuracy": 0.8667,
+      "total_turns": 194,
+      "turn_decision_accuracy": 0.9588,
+      "turn_full_accuracy": 0.9588,
+      "cross_thread_leaks": 0,
+      "cache_hits": 78,
+      "cache_hit_rate": 0.4021,
+      "latency_p50_ms": 854.92,
+      "latency_p95_ms": 2051.13,
+      "total_prompt_tokens": 0,
+      "total_completion_tokens": 0
+    }
+  ]
+}

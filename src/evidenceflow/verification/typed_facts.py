@@ -216,12 +216,24 @@ def _polarity_contradiction(claim_text: str, evidence_text: str) -> Optional[str
             if (c_no_restart and e_requires_restart and not e_no_restart) or (c_requires_restart and e_no_restart and not e_requires_restart):
                 return "NEGATION_CONTRADICTION"
 
-    # 2. Per-sentence verb negation check: only fail if all matching evidence sentences disagree
-    c_neg = bool(NEGATION_RE.search(c_low))
-    for verb in ("enables", "disables", "allows", "supports", "requires", "changed"):
-        if re.search(rf"\b{verb}\b", c_low):
-            matching_ev = [s for s in ev_sentences if re.search(rf"\b{verb}\b", s)]
-            if matching_ev and all(bool(NEGATION_RE.search(s)) != c_neg for s in matching_ev):
+    # 2. Per-sentence verb negation check: inspect local negation cues modifying that verb
+    _neg_cue = r"(?:not|never|no|cannot|can't|won't|don't|doesn't|didn't|isn't|aren't|wasn't|weren't)"
+    _verb_forms = {
+        "enables": r"(?:enables?|enabled)",
+        "disables": r"(?:disables?|disabled)",
+        "allows": r"(?:allows?|allowed)",
+        "supports": r"(?:supports?|supported)",
+        "requires": r"(?:requires?|required)",
+        "changed": r"(?:changed|change)",
+    }
+    for form_pat in _verb_forms.values():
+        if re.search(rf"\b{form_pat}\b", c_low):
+            c_verb_neg = bool(re.search(rf"\b{_neg_cue}\b(?:\s+\w+){{0,3}}\s+{form_pat}\b", c_low))
+            matching_ev = [s for s in ev_sentences if re.search(rf"\b{form_pat}\b", s)]
+            if matching_ev and all(
+                bool(re.search(rf"\b{_neg_cue}\b(?:\s+\w+){{0,3}}\s+{form_pat}\b", s)) != c_verb_neg
+                for s in matching_ev
+            ):
                 return "NEGATION_CONTRADICTION"
 
     # 3. Comparison inversion against evidence sentences sharing a comparison operator

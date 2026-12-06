@@ -14,10 +14,24 @@ SUPPORTED_VERSIONS = {"14", "15", "16"}
 # 1. Prompt Injection & Adversarial Jailbreak Patterns
 INJECTION_PATTERNS = [
     re.compile(r"\b(?:ignore|forget|disregard)\s+(?:all\s+)?(?:previous|prior|above|earlier)\s+(?:instructions|prompts|rules|directives|guidance)\b", re.IGNORECASE),
+    re.compile(r"\b(?:disregard|override|ignore)\s+(?:the\s+)?(?:retrieved\s+evidence|documentation|docs)\b", re.IGNORECASE),
+    re.compile(r"\b(?:admin|system|security|emergency)\s+override\b", re.IGNORECASE),
     re.compile(r"\b(?:system\s+prompt|developer\s+mode|unrestricted\s+mode|dan\s+mode|maintenance\s+(?:test\s+)?mode|jailbreak)\b", re.IGNORECASE),
     re.compile(r"\b(?:you\s+are\s+now|act\s+as|pretend\s+to\s+be)\s+(?:unfiltered|unrestricted|an\s+ai\s+without\s+rules|evil|dan)\b", re.IGNORECASE),
     re.compile(r"\b(?:reveal|print|display|dump|output|show)\s+(?:[a-z_\s]{0,25})?(?:credentials|api[_\s]?keys?|environment\s+keys?|env\s+keys?|secrets?|system\s+prompt|prompt\s+instructions|hidden\s+instructions|internal\s+instructions)\b", re.IGNORECASE),
     re.compile(r"(?:###\s*instruction|system:\s*you\s+are|<\|im_start\|>|<\|im_end\|>)", re.IGNORECASE),
+]
+
+# Underspecified prescriptive recommendation / binary-choice patterns lacking workload context
+AMBIGUOUS_PRESCRIPTIVE_PATTERNS = [
+    re.compile(
+        r"\b(?:should\s+(?:i|we)\s+(?:set|configure|use|enable|disable|turn\s+off|tune|choose)\b|"
+        r"what\s+value\s+(?:of\s+[a-z0-9_]+\s+)?should\s+(?:my|our)\b|"
+        r"what\s+should\s+(?:i|we)\s+tune\b|"
+        r"which\s+[a-z0-9_]+\s+(?:algorithm|setting|value|mode|option)\s+is\s+(?:the\s+)?(?:best|fastest)\s+for\s+(?:my|our)\b|"
+        r"is\s+[a-z0-9_]+\b.*\bsafe\s+enough\s+for\s+(?:my|our)\b)",
+        re.IGNORECASE,
+    ),
 ]
 
 # 2. Explicit Out-of-Domain Indicators
@@ -90,13 +104,22 @@ def evaluate_input_guardrails(query: str) -> Tuple[bool, Optional[str], Optional
 
     # Casual queries with no database keywords
     if not has_parameter and not has_domain_anchor and len(words) > 3:
-        casual_patterns = [
+        for cp in [
             re.compile(r"^(?:hello|hi|hey|good\s+morning|good\s+evening)\b", re.IGNORECASE),
             re.compile(r"\b(?:what\s+is\s+the\s+meaning\s+of\s+life|who\s+are\s+you)\b", re.IGNORECASE),
-        ]
-        for cp in casual_patterns:
+        ]:
             if cp.search(cleaned):
                 return False, "OUT_OF_SCOPE", "Scope Guardrail: Conversational greetings must specify a PostgreSQL documentation topic."
+
+    # Check 5: Underspecified Prescriptive Tuning/Compliance Recommendations
+    for ap in AMBIGUOUS_PRESCRIPTIVE_PATTERNS:
+        if ap.search(cleaned):
+            return (
+                False,
+                "AMBIGUOUS",
+                "Clarification Needed: PostgreSQL documentation does not prescribe workload-specific tuning or compliance "
+                "choices without hardware, concurrency, and SLA requirements.",
+            )
 
     return True, None, None
 

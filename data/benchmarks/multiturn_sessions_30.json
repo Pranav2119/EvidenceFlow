@@ -1,0 +1,1399 @@
+{
+  "version": "1.0.0",
+  "description": "30-session multi-turn benchmark for Conditions A-E ablation evaluation (carry-forward, cross-parameter comparison, version corrections, resets, clarification traps).",
+  "total_sessions": 30,
+  "total_turns": 97,
+  "sessions": [
+    {
+      "session_id": "mt_01",
+      "turns": [
+        {
+          "query": "What is the default value of work_mem in PostgreSQL 16?",
+          "expected_entities": [
+            "work_mem"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "4MB"
+        },
+        {
+          "query": "Does it require a server restart?",
+          "expected_entities": [
+            "work_mem"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": null
+        },
+        {
+          "query": "And in PostgreSQL 14?",
+          "expected_entities": [
+            "work_mem"
+          ],
+          "expected_versions": [
+            "14"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "4MB"
+        }
+      ]
+    },
+    {
+      "session_id": "mt_02",
+      "turns": [
+        {
+          "query": "What is the default of max_connections in PostgreSQL 16?",
+          "expected_entities": [
+            "max_connections"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "100"
+        },
+        {
+          "query": "Does it require a server restart?",
+          "expected_entities": [
+            "max_connections"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": null
+        },
+        {
+          "query": "What about in PostgreSQL 15?",
+          "expected_entities": [
+            "max_connections"
+          ],
+          "expected_versions": [
+            "15"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "100"
+        }
+      ]
+    },
+    {
+      "session_id": "mt_03",
+      "turns": [
+        {
+          "query": "What does shared_buffers default to in PostgreSQL 16?",
+          "expected_entities": [
+            "shared_buffers"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "128MB"
+        },
+        {
+          "query": "Can it be changed without restart?",
+          "expected_entities": [
+            "shared_buffers"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": null
+        },
+        {
+          "query": "What about in PostgreSQL 14?",
+          "expected_entities": [
+            "shared_buffers"
+          ],
+          "expected_versions": [
+            "14"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "128MB"
+        }
+      ]
+    },
+    {
+      "session_id": "mt_04",
+      "turns": [
+        {
+          "query": "What is the default value of hash_mem_multiplier in PostgreSQL 16?",
+          "expected_entities": [
+            "hash_mem_multiplier"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "2.0"
+        },
+        {
+          "query": "What about PostgreSQL 14?",
+          "expected_entities": [
+            "hash_mem_multiplier"
+          ],
+          "expected_versions": [
+            "14"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "1.0"
+        },
+        {
+          "query": "What about PostgreSQL 15?",
+          "expected_entities": [
+            "hash_mem_multiplier"
+          ],
+          "expected_versions": [
+            "15"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "2.0"
+        }
+      ]
+    },
+    {
+      "session_id": "mt_05",
+      "turns": [
+        {
+          "query": "What is the default of maintenance_work_mem in PostgreSQL 16?",
+          "expected_entities": [
+            "maintenance_work_mem"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "64MB"
+        },
+        {
+          "query": "Does it apply to VACUUM?",
+          "expected_entities": [
+            "maintenance_work_mem"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": null
+        },
+        {
+          "query": "What about in PostgreSQL 14?",
+          "expected_entities": [
+            "maintenance_work_mem"
+          ],
+          "expected_versions": [
+            "14"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "64MB"
+        }
+      ]
+    },
+    {
+      "session_id": "mt_06",
+      "turns": [
+        {
+          "query": "What is the default setting of max_worker_processes in PostgreSQL 16?",
+          "expected_entities": [
+            "max_worker_processes"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "8"
+        },
+        {
+          "query": "Does it require a server restart?",
+          "expected_entities": [
+            "max_worker_processes"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": null
+        },
+        {
+          "query": "What about in PostgreSQL 15?",
+          "expected_entities": [
+            "max_worker_processes"
+          ],
+          "expected_versions": [
+            "15"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "8"
+        }
+      ]
+    },
+    {
+      "session_id": "mt_07",
+      "turns": [
+        {
+          "query": "What is the default value of checkpoint_timeout in PostgreSQL 16?",
+          "expected_entities": [
+            "checkpoint_timeout"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "5min"
+        },
+        {
+          "query": "What about in PostgreSQL 15?",
+          "expected_entities": [
+            "checkpoint_timeout"
+          ],
+          "expected_versions": [
+            "15"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "5min"
+        },
+        {
+          "query": "And in PostgreSQL 14?",
+          "expected_entities": [
+            "checkpoint_timeout"
+          ],
+          "expected_versions": [
+            "14"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "5min"
+        }
+      ]
+    },
+    {
+      "session_id": "mt_08",
+      "turns": [
+        {
+          "query": "What is the default of bgwriter_lru_maxpages in PostgreSQL 16?",
+          "expected_entities": [
+            "bgwriter_lru_maxpages"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "100"
+        },
+        {
+          "query": "And in PostgreSQL 14?",
+          "expected_entities": [
+            "bgwriter_lru_maxpages"
+          ],
+          "expected_versions": [
+            "14"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "100"
+        },
+        {
+          "query": "What about PostgreSQL 15?",
+          "expected_entities": [
+            "bgwriter_lru_maxpages"
+          ],
+          "expected_versions": [
+            "15"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "100"
+        }
+      ]
+    },
+    {
+      "session_id": "mt_09",
+      "turns": [
+        {
+          "query": "What does autovacuum_max_workers default to in PostgreSQL 16?",
+          "expected_entities": [
+            "autovacuum_max_workers"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "3"
+        },
+        {
+          "query": "Does it require a server restart?",
+          "expected_entities": [
+            "autovacuum_max_workers"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": null
+        },
+        {
+          "query": "And in PostgreSQL 14?",
+          "expected_entities": [
+            "autovacuum_max_workers"
+          ],
+          "expected_versions": [
+            "14"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "3"
+        }
+      ]
+    },
+    {
+      "session_id": "mt_10",
+      "turns": [
+        {
+          "query": "What is the default of deadlock_timeout in PostgreSQL 16?",
+          "expected_entities": [
+            "deadlock_timeout"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "1s"
+        },
+        {
+          "query": "What about in PostgreSQL 14?",
+          "expected_entities": [
+            "deadlock_timeout"
+          ],
+          "expected_versions": [
+            "14"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "1s"
+        },
+        {
+          "query": "What about PostgreSQL 15?",
+          "expected_entities": [
+            "deadlock_timeout"
+          ],
+          "expected_versions": [
+            "15"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "1s"
+        }
+      ]
+    },
+    {
+      "session_id": "mt_11",
+      "turns": [
+        {
+          "query": "What is the default value of cpu_index_tuple_cost in PostgreSQL 16?",
+          "expected_entities": [
+            "cpu_index_tuple_cost"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "0.005"
+        },
+        {
+          "query": "What about cpu_operator_cost?",
+          "expected_entities": [
+            "cpu_operator_cost",
+            "cpu_index_tuple_cost"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "0.0025"
+        },
+        {
+          "query": "Compare their defaults",
+          "expected_entities": [
+            "cpu_operator_cost",
+            "cpu_index_tuple_cost"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": null
+        }
+      ]
+    },
+    {
+      "session_id": "mt_12",
+      "turns": [
+        {
+          "query": "What is the default of autovacuum_analyze_threshold in PostgreSQL 16?",
+          "expected_entities": [
+            "autovacuum_analyze_threshold"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "50"
+        },
+        {
+          "query": "What about autovacuum_vacuum_insert_threshold?",
+          "expected_entities": [
+            "autovacuum_vacuum_insert_threshold",
+            "autovacuum_analyze_threshold"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "1000"
+        },
+        {
+          "query": "Compare their defaults",
+          "expected_entities": [
+            "autovacuum_vacuum_insert_threshold",
+            "autovacuum_analyze_threshold"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": null
+        }
+      ]
+    },
+    {
+      "session_id": "mt_13",
+      "turns": [
+        {
+          "query": "What is the default of bgwriter_flush_after in PostgreSQL 16?",
+          "expected_entities": [
+            "bgwriter_flush_after"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "512kB"
+        },
+        {
+          "query": "What about checkpoint_flush_after?",
+          "expected_entities": [
+            "checkpoint_flush_after",
+            "bgwriter_flush_after"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "256kB"
+        },
+        {
+          "query": "Compare their defaults",
+          "expected_entities": [
+            "checkpoint_flush_after",
+            "bgwriter_flush_after"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": null
+        }
+      ]
+    },
+    {
+      "session_id": "mt_14",
+      "turns": [
+        {
+          "query": "What is the default of autovacuum_analyze_scale_factor in PostgreSQL 16?",
+          "expected_entities": [
+            "autovacuum_analyze_scale_factor"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "0.1"
+        },
+        {
+          "query": "What about autovacuum_vacuum_scale_factor?",
+          "expected_entities": [
+            "autovacuum_vacuum_scale_factor",
+            "autovacuum_analyze_scale_factor"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "0.2"
+        },
+        {
+          "query": "Compare their defaults",
+          "expected_entities": [
+            "autovacuum_vacuum_scale_factor",
+            "autovacuum_analyze_scale_factor"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": null
+        }
+      ]
+    },
+    {
+      "session_id": "mt_15",
+      "turns": [
+        {
+          "query": "What is the default value of seq_page_cost in PostgreSQL 15?",
+          "expected_entities": [
+            "seq_page_cost"
+          ],
+          "expected_versions": [
+            "15"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "1.0"
+        },
+        {
+          "query": "What about random_page_cost?",
+          "expected_entities": [
+            "random_page_cost",
+            "seq_page_cost"
+          ],
+          "expected_versions": [
+            "15"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "4.0"
+        },
+        {
+          "query": "Compare their defaults",
+          "expected_entities": [
+            "random_page_cost",
+            "seq_page_cost"
+          ],
+          "expected_versions": [
+            "15"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": null
+        }
+      ]
+    },
+    {
+      "session_id": "mt_16",
+      "turns": [
+        {
+          "query": "What is the default value of min_wal_size in PostgreSQL 16?",
+          "expected_entities": [
+            "min_wal_size"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "80MB"
+        },
+        {
+          "query": "What about max_wal_size?",
+          "expected_entities": [
+            "max_wal_size",
+            "min_wal_size"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "1GB"
+        },
+        {
+          "query": "Compare their defaults",
+          "expected_entities": [
+            "max_wal_size",
+            "min_wal_size"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": null
+        }
+      ]
+    },
+    {
+      "session_id": "mt_17",
+      "turns": [
+        {
+          "query": "What is the default value of max_parallel_workers in PostgreSQL 16?",
+          "expected_entities": [
+            "max_parallel_workers"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "8"
+        },
+        {
+          "query": "What about max_parallel_maintenance_workers?",
+          "expected_entities": [
+            "max_parallel_maintenance_workers",
+            "max_parallel_workers"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "2"
+        },
+        {
+          "query": "Compare their defaults",
+          "expected_entities": [
+            "max_parallel_maintenance_workers",
+            "max_parallel_workers"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": null
+        }
+      ]
+    },
+    {
+      "session_id": "mt_18",
+      "turns": [
+        {
+          "query": "What is the default value of bgwriter_delay in PostgreSQL 16?",
+          "expected_entities": [
+            "bgwriter_delay"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "200ms"
+        },
+        {
+          "query": "What about bgwriter_lru_multiplier?",
+          "expected_entities": [
+            "bgwriter_lru_multiplier",
+            "bgwriter_delay"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "2.0"
+        },
+        {
+          "query": "Compare their defaults",
+          "expected_entities": [
+            "bgwriter_lru_multiplier",
+            "bgwriter_delay"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": null
+        }
+      ]
+    },
+    {
+      "session_id": "mt_19",
+      "turns": [
+        {
+          "query": "What is the default value of hash_mem_multiplier in PostgreSQL 16?",
+          "expected_entities": [
+            "hash_mem_multiplier"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "2.0"
+        },
+        {
+          "query": "Actually use PostgreSQL 14",
+          "expected_entities": [
+            "hash_mem_multiplier"
+          ],
+          "expected_versions": [
+            "14"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "1.0"
+        },
+        {
+          "query": "Forget earlier settings",
+          "expected_entities": [],
+          "expected_versions": [],
+          "expect_clarification": false,
+          "expect_reset": true,
+          "expected_decision": "abstain",
+          "expected_value": null
+        },
+        {
+          "query": "What is the default of default_statistics_target in PostgreSQL 15?",
+          "expected_entities": [
+            "default_statistics_target"
+          ],
+          "expected_versions": [
+            "15"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "100"
+        }
+      ]
+    },
+    {
+      "session_id": "mt_20",
+      "turns": [
+        {
+          "query": "What is the default of wal_level in PostgreSQL 16?",
+          "expected_entities": [
+            "wal_level"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "replica"
+        },
+        {
+          "query": "Actually switch to PostgreSQL 14",
+          "expected_entities": [
+            "wal_level"
+          ],
+          "expected_versions": [
+            "14"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "replica"
+        },
+        {
+          "query": "Reset context",
+          "expected_entities": [],
+          "expected_versions": [],
+          "expect_clarification": false,
+          "expect_reset": true,
+          "expected_decision": "abstain",
+          "expected_value": null
+        },
+        {
+          "query": "What is the default of checkpoint_warning in PostgreSQL 16?",
+          "expected_entities": [
+            "checkpoint_warning"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "30s"
+        }
+      ]
+    },
+    {
+      "session_id": "mt_21",
+      "turns": [
+        {
+          "query": "What is the default of scram_iterations in PostgreSQL 16?",
+          "expected_entities": [
+            "scram_iterations"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "4096"
+        },
+        {
+          "query": "Switch to PostgreSQL 14",
+          "expected_entities": [
+            "scram_iterations"
+          ],
+          "expected_versions": [
+            "14"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "abstain",
+          "expected_value": null
+        },
+        {
+          "query": "Start over",
+          "expected_entities": [],
+          "expected_versions": [],
+          "expect_clarification": false,
+          "expect_reset": true,
+          "expected_decision": "abstain",
+          "expected_value": null
+        },
+        {
+          "query": "What is the default of cursor_tuple_fraction in PostgreSQL 16?",
+          "expected_entities": [
+            "cursor_tuple_fraction"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "0.1"
+        }
+      ]
+    },
+    {
+      "session_id": "mt_22",
+      "turns": [
+        {
+          "query": "What is the default of wal_decode_buffer_size in PostgreSQL 15?",
+          "expected_entities": [
+            "wal_decode_buffer_size"
+          ],
+          "expected_versions": [
+            "15"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "512kB"
+        },
+        {
+          "query": "Actually switch to PostgreSQL 14",
+          "expected_entities": [
+            "wal_decode_buffer_size"
+          ],
+          "expected_versions": [
+            "14"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "abstain",
+          "expected_value": null
+        },
+        {
+          "query": "New topic",
+          "expected_entities": [],
+          "expected_versions": [],
+          "expect_clarification": false,
+          "expect_reset": true,
+          "expected_decision": "abstain",
+          "expected_value": null
+        },
+        {
+          "query": "What is the default of commit_siblings in PostgreSQL 16?",
+          "expected_entities": [
+            "commit_siblings"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "5"
+        }
+      ]
+    },
+    {
+      "session_id": "mt_23",
+      "turns": [
+        {
+          "query": "What is the default value of effective_cache_size in PostgreSQL 16?",
+          "expected_entities": [
+            "effective_cache_size"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "4GB"
+        },
+        {
+          "query": "Actually use PostgreSQL 14",
+          "expected_entities": [
+            "effective_cache_size"
+          ],
+          "expected_versions": [
+            "14"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "4GB"
+        },
+        {
+          "query": "Forget earlier context",
+          "expected_entities": [],
+          "expected_versions": [],
+          "expect_clarification": false,
+          "expect_reset": true,
+          "expected_decision": "abstain",
+          "expected_value": null
+        },
+        {
+          "query": "What is the default of default_toast_compression in PostgreSQL 16?",
+          "expected_entities": [
+            "default_toast_compression"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "pglz"
+        }
+      ]
+    },
+    {
+      "session_id": "mt_24",
+      "turns": [
+        {
+          "query": "What is the default of max_logical_replication_workers in PostgreSQL 16?",
+          "expected_entities": [
+            "max_logical_replication_workers"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "4"
+        },
+        {
+          "query": "Does it require a server restart?",
+          "expected_entities": [
+            "max_logical_replication_workers"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": null
+        },
+        {
+          "query": "Reset context",
+          "expected_entities": [],
+          "expected_versions": [],
+          "expect_clarification": false,
+          "expect_reset": true,
+          "expected_decision": "abstain",
+          "expected_value": null
+        },
+        {
+          "query": "What is the default of enable_async_append in PostgreSQL 16?",
+          "expected_entities": [
+            "enable_async_append"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "on"
+        }
+      ]
+    },
+    {
+      "session_id": "mt_25",
+      "turns": [
+        {
+          "query": "What is the default of autovacuum_naptime in PostgreSQL 16?",
+          "expected_entities": [
+            "autovacuum_naptime"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "1min"
+        },
+        {
+          "query": "Forget earlier settings",
+          "expected_entities": [],
+          "expected_versions": [],
+          "expect_clarification": false,
+          "expect_reset": true,
+          "expected_decision": "abstain",
+          "expected_value": null
+        },
+        {
+          "query": "Does it require a server restart?",
+          "expected_entities": [],
+          "expected_versions": [],
+          "expect_clarification": true,
+          "expect_reset": false,
+          "expected_decision": "abstain",
+          "expected_value": null
+        }
+      ]
+    },
+    {
+      "session_id": "mt_26",
+      "turns": [
+        {
+          "query": "What is the default value of huge_page_size in PostgreSQL 16?",
+          "expected_entities": [
+            "huge_page_size"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "0"
+        },
+        {
+          "query": "What about huge_pages?",
+          "expected_entities": [
+            "huge_pages",
+            "huge_page_size"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "try"
+        },
+        {
+          "query": "Does it require a server restart?",
+          "expected_entities": [
+            "huge_pages",
+            "huge_page_size"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": true,
+          "expect_reset": false,
+          "expected_decision": "abstain",
+          "expected_value": null
+        }
+      ]
+    },
+    {
+      "session_id": "mt_27",
+      "turns": [
+        {
+          "query": "What is the default of lock_timeout in PostgreSQL 16?",
+          "expected_entities": [
+            "lock_timeout"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "0"
+        },
+        {
+          "query": "What about statement_timeout?",
+          "expected_entities": [
+            "statement_timeout",
+            "lock_timeout"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "0"
+        },
+        {
+          "query": "Does it require a server restart?",
+          "expected_entities": [
+            "statement_timeout",
+            "lock_timeout"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": true,
+          "expect_reset": false,
+          "expected_decision": "abstain",
+          "expected_value": null
+        }
+      ]
+    },
+    {
+      "session_id": "mt_28",
+      "turns": [
+        {
+          "query": "What is the default of client_min_messages in PostgreSQL 16?",
+          "expected_entities": [
+            "client_min_messages"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "notice"
+        },
+        {
+          "query": "What about PostgreSQL 14?",
+          "expected_entities": [
+            "client_min_messages"
+          ],
+          "expected_versions": [
+            "14"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "notice"
+        },
+        {
+          "query": "Reset context",
+          "expected_entities": [],
+          "expected_versions": [],
+          "expect_clarification": false,
+          "expect_reset": true,
+          "expected_decision": "abstain",
+          "expected_value": null
+        },
+        {
+          "query": "Compare their defaults",
+          "expected_entities": [],
+          "expected_versions": [],
+          "expect_clarification": true,
+          "expect_reset": false,
+          "expected_decision": "abstain",
+          "expected_value": null
+        }
+      ]
+    },
+    {
+      "session_id": "mt_29",
+      "turns": [
+        {
+          "query": "What is the default value of default_table_access_method in PostgreSQL 16?",
+          "expected_entities": [
+            "default_table_access_method"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "heap"
+        },
+        {
+          "query": "And in PostgreSQL 15?",
+          "expected_entities": [
+            "default_table_access_method"
+          ],
+          "expected_versions": [
+            "15"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "heap"
+        },
+        {
+          "query": "Should I set default_table_access_method for my reporting workload?",
+          "expected_entities": [
+            "default_table_access_method"
+          ],
+          "expected_versions": [
+            "15"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "abstain",
+          "expected_value": null
+        }
+      ]
+    },
+    {
+      "session_id": "mt_30",
+      "turns": [
+        {
+          "query": "What is the default of log_startup_progress_interval in PostgreSQL 16?",
+          "expected_entities": [
+            "log_startup_progress_interval"
+          ],
+          "expected_versions": [
+            "16"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "10s"
+        },
+        {
+          "query": "And in PostgreSQL 15?",
+          "expected_entities": [
+            "log_startup_progress_interval"
+          ],
+          "expected_versions": [
+            "15"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "answer",
+          "expected_value": "10s"
+        },
+        {
+          "query": "What about PostgreSQL 14?",
+          "expected_entities": [
+            "log_startup_progress_interval"
+          ],
+          "expected_versions": [
+            "14"
+          ],
+          "expect_clarification": false,
+          "expect_reset": false,
+          "expected_decision": "abstain",
+          "expected_value": null
+        }
+      ]
+    }
+  ]
+}
