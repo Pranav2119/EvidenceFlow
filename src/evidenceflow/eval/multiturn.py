@@ -157,9 +157,6 @@ def run_ae_ablation_suite(
 
                     for turn_num, turn in enumerate(session.turns, start=1):
                         turn_total += 1
-                        if gemini_enabled and delay_seconds > 0 and turn_total > 1:
-                            time.sleep(delay_seconds)
-
                         t0 = time.perf_counter()
                         if cond["context"]:
                             ctx = resolve_conversation_context(ctx, turn.query, known_settings)
@@ -233,6 +230,14 @@ def run_ae_ablation_suite(
                             turn_full_ok += 1
                         else:
                             session_passed = False
+
+                        if (
+                            gemini_enabled
+                            and delay_seconds > 0
+                            and not getattr(state, "cache_hit", False)
+                            and any(s.get("synthesis_mode") == "llm" for s in getattr(state, "audit_trail", []))
+                        ):
+                            time.sleep(delay_seconds)
 
                     if session_passed:
                         session_ok_count += 1
