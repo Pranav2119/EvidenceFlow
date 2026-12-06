@@ -90,3 +90,17 @@ def test_default_intent_carries_across_version_and_elliptic_entity_switches():
     ctx = resolve_conversation_context(ctx, "Now explain maintenance_work_mem.", KNOWN)
     assert "default value" not in ctx.resolved_query
 
+
+def test_can_it_be_changed_resolves_while_dummy_subject_does_not():
+    from evidenceflow.memory.graph_client import is_follow_up_query
+
+    assert is_follow_up_query("Can it be changed without restart?") is True
+    assert is_follow_up_query("Can it be that defaults differ?") is False
+
+    ctx = ConversationContext(thread_id="t-can-it")
+    ctx = resolve_conversation_context(ctx, "What does shared_buffers default to in PostgreSQL 16?", KNOWN)
+    ctx = resolve_conversation_context(ctx, "Can it be changed without restart?", KNOWN)
+    assert ctx.needs_clarification is False
+    assert "shared_buffers" in ctx.resolved_query and "16" in ctx.resolved_query
+
+

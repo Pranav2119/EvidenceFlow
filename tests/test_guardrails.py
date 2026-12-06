@@ -786,6 +786,45 @@ def test_fallback_matches_server_start_for_restart_questions():
     assert "[^pg16-max-connections]" in ans
 
 
+def test_fallback_multi_setting_comparison_binds_each_citation():
+    """Multi-setting comparison fallback must render each parameter with its own passage citation."""
+    from evidenceflow.graph.nodes.answer_writer import deterministic_fallback_answer
+
+    passages = [
+        {
+            "chunk_id": "pg16-synth-flush-a",
+            "title": "synth_flush_a ( integer )",
+            "section": "20.5. WAL",
+            "content": (
+                "Section: 20.5. WAL\n"
+                "Parameter: synth_flush_a ( integer )\n\n"
+                "Controls flush A. Unlike synth_flush_b, the default value is 256kB."
+            ),
+            "version": "16",
+        },
+        {
+            "chunk_id": "pg16-synth-flush-b",
+            "title": "synth_flush_b ( integer )",
+            "section": "20.4. Resource",
+            "content": (
+                "Section: 20.4. Resource\n"
+                "Parameter: synth_flush_b ( integer )\n\n"
+                "Controls flush B. Unlike synth_flush_a, the default value is 512kB."
+            ),
+            "version": "16",
+        },
+    ]
+    ans, code = deterministic_fallback_answer(
+        "Compare synth_flush_a and synth_flush_b in PostgreSQL 16: Compare their defaults",
+        "16",
+        passages,
+    )
+    assert code is None
+    assert "synth_flush_a" in ans and "256kB" in ans and "[^pg16-synth-flush-a]" in ans
+    assert "synth_flush_b" in ans and "512kB" in ans and "[^pg16-synth-flush-b]" in ans
+
+
+
 
 
 
