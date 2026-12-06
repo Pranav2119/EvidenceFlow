@@ -216,11 +216,6 @@ def run_independent_suite(
         settings.ENABLE_STRUCTURED_FAST_PATH = enable_structured_fast_path
 
         for idx, case in enumerate(cases, start=1):
-            if gemini_enabled and delay_seconds > 0 and idx > 1:
-                time.sleep(delay_seconds)
-            if gemini_enabled and idx > 1 and (idx - 1) % 5 == 0:
-                time.sleep(10.0)
-
             ver = case.version_scope[-1] if len(case.version_scope) == 1 else None
             t0 = time.perf_counter()
             state = run_pipeline(
@@ -251,6 +246,16 @@ def run_independent_suite(
                 "retrieved_chunk_ids": [p.get("chunk_id") or p.get("id") for p in state.retrieved_passages],
                 "draft_answer": state.draft_answer,
             })
+
+            if gemini_enabled and delay_seconds > 0:
+                audit = getattr(state, "audit_trail", [])
+                llm_calls = (1 if any(s.get("synthesis_mode") == "llm" for s in audit) else 0) + (
+                    1 if getattr(state, "l2_invoked", False) else 0
+                )
+                if llm_calls > 0:
+                    time.sleep(delay_seconds * llm_calls)
+                    if delay_seconds < 4.0 and idx % 5 == 0:
+                        time.sleep(10.0)
     finally:
         settings.GEMINI_API_KEY = orig_key
         settings.ENABLE_STRUCTURED_FAST_PATH = orig_fp

@@ -231,13 +231,13 @@ def run_ae_ablation_suite(
                         else:
                             session_passed = False
 
-                        if (
-                            gemini_enabled
-                            and delay_seconds > 0
-                            and not getattr(state, "cache_hit", False)
-                            and any(s.get("synthesis_mode") == "llm" for s in getattr(state, "audit_trail", []))
-                        ):
-                            time.sleep(delay_seconds)
+                        if gemini_enabled and delay_seconds > 0 and not getattr(state, "cache_hit", False):
+                            audit = getattr(state, "audit_trail", [])
+                            llm_calls = (1 if any(s.get("synthesis_mode") == "llm" for s in audit) else 0) + (
+                                1 if getattr(state, "l2_invoked", False) else 0
+                            )
+                            if llm_calls > 0:
+                                time.sleep(delay_seconds * llm_calls)
 
                     if session_passed:
                         session_ok_count += 1
