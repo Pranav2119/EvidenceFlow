@@ -440,12 +440,32 @@ def run_pipeline(
 
     initial_input = {
         "query": query,
+        "original_query": None,
+        "target_version": version,
+        "prior_version": None,
         "thread_id": thread_id,
         "turn_id": turn_uuid,
         "turn_number": turn_number,
+        "route_source": None,
+        "cache_hit": False,
+        "cached_layer": None,
+        "plan": [],
+        "retrieved_passages": [],
+        "contradiction_detected": False,
+        "contradiction_details": None,
+        "draft_answer": "",
+        "citations": [],
+        "l1_passed": False,
+        "is_abstained": False,
+        "abstention_code": None,
+        "abstention_reason": None,
+        "l2_invoked": False,
+        "l2_passed": False,
+        "l2_verdict": None,
+        "l2_score": None,
+        "l2_reasoning": None,
+        "audit_trail": [],
     }
-    if version:
-        initial_input["target_version"] = version
 
     config = {"configurable": {"thread_id": thread_id}}
     result = app.invoke(initial_input, config=config)

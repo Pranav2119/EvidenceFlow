@@ -6,6 +6,7 @@ Replaces hardcoded parameter dictionaries with live corpus-backed discovery.
 
 import logging
 import re
+import time
 from typing import Optional, Set
 from qdrant_client import QdrantClient
 
@@ -16,12 +17,16 @@ logger = logging.getLogger(__name__)
 # Module-level cache for indexed settings
 _CORPUS_SETTINGS_CACHE: Optional[Set[str]] = None
 _SETTINGS_OVERRIDE: Optional[Set[str]] = None
+_LAST_QDRANT_FAILURE_AT: Optional[float] = None
+_QDRANT_FAILURE_COOLDOWN_SEC: float = 60.0
 
 
 def set_corpus_settings_override(override: Optional[Set[str]]) -> None:
     """Sets a temporary override for synthetic testing without Qdrant dependencies."""
-    global _SETTINGS_OVERRIDE
+    global _SETTINGS_OVERRIDE, _LAST_QDRANT_FAILURE_AT
     _SETTINGS_OVERRIDE = override
+    if override is None:
+        _LAST_QDRANT_FAILURE_AT = None
 
 
 def load_corpus_settings(force_refresh: bool = False) -> Set[str]:
@@ -29,12 +34,19 @@ def load_corpus_settings(force_refresh: bool = False) -> Set[str]:
     Scrolls the Qdrant corpus collection to extract all known GUC parameter names
     from chunk titles and payload parameter headers.
     """
-    global _CORPUS_SETTINGS_CACHE
+    global _CORPUS_SETTINGS_CACHE, _LAST_QDRANT_FAILURE_AT
     if _SETTINGS_OVERRIDE is not None:
         return _SETTINGS_OVERRIDE
 
     if _CORPUS_SETTINGS_CACHE is not None and not force_refresh:
         return _CORPUS_SETTINGS_CACHE
+
+    if (
+        not force_refresh
+        and _LAST_QDRANT_FAILURE_AT is not None
+        and (time.monotonic() - _LAST_QDRANT_FAILURE_AT) < _QDRANT_FAILURE_COOLDOWN_SEC
+    ):
+        return set()
 
     s = get_settings()
     discovered: Set[str] = set()
@@ -73,10 +85,12 @@ def load_corpus_settings(force_refresh: bool = False) -> Set[str]:
 
         logger.info("Successfully discovered %d configuration parameters from Qdrant corpus.", len(discovered))
         _CORPUS_SETTINGS_CACHE = discovered
+        _LAST_QDRANT_FAILURE_AT = None
         return _CORPUS_SETTINGS_CACHE
 
     except Exception as e:
         logger.warning("Could not load setting names from Qdrant corpus (%s).", e)
+        _LAST_QDRANT_FAILURE_AT = time.monotonic()
         if _CORPUS_SETTINGS_CACHE is not None:
             return _CORPUS_SETTINGS_CACHE
         return set()

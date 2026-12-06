@@ -62,7 +62,7 @@ FOLLOW_UP_PRONOUN_PATTERNS = [
 
 # Patterns for explicit questions that happen to use "it" or "that" as grammar words
 EXPLICIT_NON_FOLLOWUP_PATTERNS = [
-    r"\b(is it possible to|can it be|does it mean that|how is it that)\b",
+    r"\b(is it possible to|can it be\s+(?:that|true|the\s+case)|does it mean that|how is it that)\b",
     r"\b(setting that controls|parameter that defines|option that sets)\b",
     r"\b(in its documentation|on its website|its source code)\b",
 ]

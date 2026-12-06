@@ -18,6 +18,7 @@ from evidenceflow.eval.independent import (
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DATASET_PATH = REPO_ROOT / "data" / "benchmarks" / "benchmark_independent_100.json"
+DATASET_250_PATH = REPO_ROOT / "data" / "benchmarks" / "benchmark_independent_250.json"
 CHUNKS_PATH = REPO_ROOT / "data" / "processed" / "chunks.jsonl"
 
 
@@ -191,3 +192,49 @@ def test_run_independent_suite_mocked_pipeline_and_settings_restore() -> None:
     assert res["metrics"]["required_claim_recall"] == 2 / 3
     lo, hi = wilson_interval(2, 3)
     assert res["metrics"]["decision_accuracy_ci95"] == (lo, hi)
+
+
+def test_independent_250_schema_zero_overlap_and_provenance() -> None:
+    raw = json.loads(DATASET_250_PATH.read_text(encoding="utf-8"))
+    cases = [IndependentEvalCase(**c) for c in raw["cases"]]
+    assert len(cases) == 250
+    assert len({c.id for c in cases}) == 250
+    assert len({c.question.strip().lower() for c in cases}) == 250
+
+    counts: dict[str, int] = {}
+    for c in cases:
+        counts[c.category] = counts.get(c.category, 0) + 1
+        assert c.review_status == "corpus_verified"
+    assert counts == {
+        "configuration_default": 50,
+        "conditional_caveat": 35,
+        "cross_version_comparison": 35,
+        "conceptual_explanation": 30,
+        "multi_hop": 25,
+        "ambiguity": 25,
+        "unsupported_feature": 25,
+        "direct_and_indirect_injection": 25,
+    }
+
+    existing_queries: set[str] = set()
+    existing_params: set[str] = set()
+    for rel in ("data/benchmarks/benchmark_dev_40.json", "data/benchmarks/benchmark_test_frozen_20.json"):
+        data = json.loads((REPO_ROOT / rel).read_text(encoding="utf-8"))
+        for q in data["questions"]:
+            existing_queries.add(q["query"].strip().lower())
+            existing_params.update(re.findall(r"\b[a-z][a-z0-9]*_[a-z0-9_]+\b", q["query"].lower()))
+
+    for c in cases:
+        assert c.question.strip().lower() not in existing_queries
+        if c.category in ("configuration_default", "conditional_caveat"):
+            params = set(re.findall(r"\b[a-z][a-z0-9]*_[a-z0-9_]+\b", c.question.lower()))
+            assert not (params & existing_params), f"Overlapping parameter in {c.id}: {params & existing_params}"
+
+    chunks = [
+        json.loads(line)
+        for line in CHUNKS_PATH.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    chunks_by_id = {c["id"]: c for c in chunks}
+    assert verify_dataset_provenance(cases, chunks_by_id) == []
+

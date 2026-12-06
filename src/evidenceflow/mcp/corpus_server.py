@@ -17,6 +17,7 @@ from mcp.server.fastmcp import FastMCP
 from qdrant_client.http import models
 
 from evidenceflow.config import get_settings
+from evidenceflow.mcp.auth import run_mcp_server_with_transport_guard
 from evidenceflow.storage import get_qdrant_client
 from evidenceflow.storage.qdrant_client import get_evidence_qdrant_client
 
@@ -386,9 +387,8 @@ def diff_sections(
 
 
 def main():
-    """Runs the FastMCP corpus server using stdio transport."""
-    logger.info("Starting EvidenceFlow FastMCP corpus server on stdio transport...")
-    mcp.run(transport="stdio")
+    """Runs the FastMCP corpus server with transport security validation."""
+    run_mcp_server_with_transport_guard(mcp, "corpus-mcp", logger)
 
 
 if __name__ == "__main__":

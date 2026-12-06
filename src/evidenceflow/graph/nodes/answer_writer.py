@@ -66,7 +66,8 @@ def build_grounded_prompt(
         f"2. Do NOT invent, assume, or extrapolate any values, units, or parameter settings.\n"
         f"3. If the provided passages do not contain the answer, respond: 'Insufficient evidence in the documentation.'\n"
         f"4. For comparative questions across versions (e.g. 'Is it the same in 16?', 'Did it change?'):\n"
-        f"   Answer with the documented value for the target version and cite its passage chunk. If an earlier version's passage is present, compare them; otherwise state the target version's value directly and note that the earlier version cannot be confirmed from the retrieved text. Do NOT abstain when the target version's passage contains the answer.\n\n"
+        f"   Answer with the documented value for the target version and cite its passage chunk. If an earlier version's passage is present, compare them; otherwise state the target version's value directly and note that the earlier version cannot be confirmed from the retrieved text. Do NOT abstain when the target version's passage contains the answer.\n"
+        f"5. End every sentence with its citation [^chunk_id] (or cite all relevant chunks [^id1, ^id2] when combining values from multiple parameters or versions in one sentence). Do NOT write trailing uncited text or summaries after your final [^chunk_id].\n\n"
         f"{analysis_context}"
         f"USER QUESTION: {query}\n"
         f"POSTGRESQL VERSION SCOPE: {version}\n\n"
@@ -142,9 +143,9 @@ def deterministic_fallback_answer(
         except Exception:
             known_settings = set()
 
-    words = set(re.findall(r"\b[a-z0-9_]+\b", query.lower()))
+    words = list(dict.fromkeys(re.findall(r"\b[a-z0-9_]+\b", query.lower())))
     named_settings = [w for w in words if w in known_settings or ("_" in w and len(w) > 3)]
-    for s in known_settings:
+    for s in sorted(known_settings):
         if len(s) > 4 and "_" in s and s.replace("_", " ") in query.lower():
             if s not in named_settings:
                 named_settings.append(s)
@@ -153,9 +154,41 @@ def deterministic_fallback_answer(
         logger.info("Deterministic fallback: question does not name any indexed setting. Failing closed.")
         return FallbackAnswer(f"Insufficient evidence in the PostgreSQL {version} documentation.", "NO_SUBSTANTIVE_EVIDENCE")
 
+    # Render each named setting against its own dedicated passage when comparing multiple settings.
+    if len(named_settings) >= 2 and len(passages) >= 2:
+        def _find_best_passage_for_setting(target_setting: str) -> Optional[Dict[str, Any]]:
+            for p in passages:
+                t_low = p.get("title", "").lower()
+                c_low = p.get("content", "").lower()
+                if (
+                    re.search(r"\b" + re.escape(target_setting) + r"\b", t_low)
+                    or re.search(r"^\s*parameter:\s*" + re.escape(target_setting) + r"\b", c_low, re.MULTILINE)
+                ):
+                    return p
+            return None
+
+        per_setting_answers: List[str] = []
+        used_cids: set[str] = set()
+        for target_s in named_settings:
+            p_match = _find_best_passage_for_setting(target_s)
+            if p_match is None or p_match["chunk_id"] in used_cids:
+                continue
+            sub_ans, sub_code = deterministic_fallback_answer(
+                f"{query} ({target_s})",
+                version,
+                [p_match],
+            )
+            # Strip the injected helper tag when matching; sub_ans uses p_match directly
+            if sub_code is None:
+                used_cids.add(p_match["chunk_id"])
+                per_setting_answers.append(sub_ans)
+        if len(per_setting_answers) >= 2:
+            return FallbackAnswer("\n\n".join(per_setting_answers), None)
+
     # Find the best passage that contains one of the named settings
     best_passage = None
     best_match_count = -1
+    best_setting_label: Optional[str] = None
 
     for p in passages:
         cid = p.get("chunk_id", "").lower()
@@ -166,6 +199,7 @@ def deterministic_fallback_answer(
         matched_named = [s for s in named_settings if s.replace("_", "-") in cid or s in title or s in content]
         if matched_named:
             match_count = len(matched_named)
+            primary_matched = matched_named[0]
             # Prefer whole parameter names in definition metadata, not ID substrings.
             for s in matched_named:
                 if (
@@ -173,9 +207,11 @@ def deterministic_fallback_answer(
                     or re.search(r"^\s*parameter:\s*" + re.escape(s) + r"\b", content, re.MULTILINE)
                 ):
                     match_count += 5
+                    primary_matched = s
             if match_count > best_match_count:
                 best_match_count = match_count
                 best_passage = p
+                best_setting_label = primary_matched
 
     if not best_passage:
         logger.info("Deterministic fallback: named settings do not appear in retrieved chunks. Failing closed.")
@@ -234,7 +270,10 @@ def deterministic_fallback_answer(
     for idx, s in enumerate(substantive):
         score = 0
         s_lower = s.lower()
-        if is_restart_q and re.search(r"\b(restart|reload|postmaster|sighup|server\s+restart|configuration\s+file)\b", s_lower):
+        if is_restart_q and re.search(
+            r"\b(restart|reload|postmaster|sighup|server\s+restart|server\s+start|configuration\s+file)\b",
+            s_lower,
+        ):
             score += 25
         if is_per_table_q and re.search(r"\b(per[\s-]table|table|tables|relation|relations)\b", s_lower):
             score += 25
@@ -287,7 +326,7 @@ def deterministic_fallback_answer(
         clean_section = "Documentation"
 
     summary = best_sent
-    setting_label = named_settings[0] if named_settings else "the parameter"
+    setting_label = best_setting_label or (named_settings[0] if named_settings else "the parameter")
     return FallbackAnswer(
         f"In PostgreSQL {version}, {setting_label} is documented under {clean_section}.\n\n{summary} [^{cid}]",
         None,

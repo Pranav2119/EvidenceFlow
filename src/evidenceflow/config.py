@@ -9,6 +9,7 @@ Review fixes applied (2026-10-24):
 """
 
 from functools import lru_cache
+from typing import Optional
 from pydantic import Field, computed_field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -140,6 +141,24 @@ class Settings(BaseSettings):
         description="Feature flag enabling reviewed structured fact fast path for exact_fact and comparison intents",
     )
 
+    # --- MCP Transport & Authentication Settings ---
+    MCP_TRANSPORT: str = Field(
+        default="stdio",
+        description="MCP transport mode: 'stdio' (trusted local) or non-local ('sse', 'streamable-http')",
+    )
+    MCP_AUTH_ENABLED: Optional[bool] = Field(
+        default=None,
+        description="Explicitly enable/disable MCP token auth; auto-enabled when transport is non-local or APP_ENV=production",
+    )
+    MCP_AUTH_SECRET: str = Field(
+        default="",
+        description="HMAC-SHA256 signing secret (>= 16 chars) for non-local/production MCP bearer tokens",
+    )
+    MCP_AUTH_TOKENS_JSON: str = Field(
+        default="",
+        description="Optional JSON map of static MCP bearer tokens to {principal_id, roles, allowed_threads}",
+    )
+
     # [Fix 1.2] Fail-fast helper for LLM-dependent code paths
     def require_gemini_key(self) -> str:
         """Validates and returns the Gemini API key, raising immediately if not set."""
@@ -167,6 +186,26 @@ class Settings(BaseSettings):
                 raise ValueError("Security Violation: POSTGRES_APP_PASSWORD contains local-dev placeholder in production environment.")
             if self.NEO4J_PASSWORD in dev_placeholders:
                 raise ValueError("Security Violation: NEO4J_PASSWORD contains local-dev placeholder in production environment.")
+
+        # Enforce MCP authentication credentials when non-local transport or explicit auth is active
+        transport = (self.MCP_TRANSPORT or "stdio").strip().lower()
+        is_prod = str(self.APP_ENV).lower() in ("production", "prod")
+        if self.MCP_AUTH_ENABLED is True or transport != "stdio" or is_prod:
+            secret = (self.MCP_AUTH_SECRET or "").strip()
+            has_tokens = bool((self.MCP_AUTH_TOKENS_JSON or "").strip())
+            placeholder_mcp = {
+                "changeme",
+                "secret",
+                "password",
+                "test-secret",
+                "evidenceflow-dev-mcp-secret",
+                "your_mcp_secret_here",
+            }
+            if (len(secret) < 16 or secret.lower() in placeholder_mcp) and not has_tokens:
+                raise ValueError(
+                    "Security Violation: Non-local or production MCP requires a non-placeholder "
+                    "MCP_AUTH_SECRET (>= 16 chars) or MCP_AUTH_TOKENS_JSON."
+                )
         return self
 
 
