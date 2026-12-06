@@ -278,6 +278,63 @@ def run_independent_suite(
     }
 
 
+def export_sme_review_markdown(
+    dataset_path: str = "data/benchmarks/benchmark_independent_250.json",
+    output_path: str = "docs/sme_review_250.md",
+    only_unreviewed: bool = True,
+) -> Dict[str, Any]:
+    """Exports an IndependentEvalCase dataset to a human SME review worksheet."""
+    import json
+    from pathlib import Path
+
+    raw = json.loads(Path(dataset_path).read_text(encoding="utf-8"))
+    cases = [IndependentEvalCase(**c) for c in raw["cases"]]
+    selected = [c for c in cases if (not only_unreviewed or c.review_status != "reviewed")]
+
+    lines = [
+        f"# Independent Benchmark SME Review Sheet ({Path(dataset_path).name})",
+        "",
+        f"- **Dataset version:** `{raw.get('version', 'unknown')}`",
+        f"- **Total cases:** `{len(cases)}`",
+        f"- **Cases needing SME sign-off (`review_status != 'reviewed'`):** `{sum(1 for c in cases if c.review_status != 'reviewed')}`",
+        "- **Instructions:** Verify question clarity, `version_scope`, `expected_decision`, `required_claims` + `required_qualifier`, `forbidden_claims`, and verbatim `gold_evidence` against official PostgreSQL docs. Once verified, update `review_status` in JSON to `\"reviewed\"`.",
+        "",
+    ]
+
+    for c in selected:
+        lines.extend([
+            f"## `{c.id}` — {c.category} (`{c.review_status}`)",
+            f"- **Question:** {c.question}",
+            f"- **Version scope:** `{', '.join(c.version_scope)}` | **Expected decision:** `{c.expected_decision}` | **Group:** `{c.group_id}`",
+        ])
+        if c.required_claims:
+            claims_str = "; ".join(
+                f"`{rc.entity}.{rc.attribute}={rc.value}{rc.unit or ''}`"
+                + (f" (qualifier: `{rc.required_qualifier}`)" if rc.required_qualifier else "")
+                for rc in c.required_claims
+            )
+            lines.append(f"- **Required claims:** {claims_str}")
+        if c.forbidden_claims:
+            lines.append(f"- **Forbidden claims:** `{', '.join(c.forbidden_claims)}`")
+        if c.gold_evidence:
+            ev_str = "; ".join(f"`{ev.chunk_id}`: \"{ev.quote}\"" for ev in c.gold_evidence)
+            lines.append(f"- **Gold evidence:** {ev_str}")
+        lines.extend([
+            "- **SME Sign-off:** `[ ] Approved` / `[ ] Needs Revision` — **Reviewer / Notes:**",
+            "",
+        ])
+
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("\n".join(lines), encoding="utf-8")
+    return {
+        "total_cases": len(cases),
+        "exported_cases": len(selected),
+        "unreviewed_cases": sum(1 for c in cases if c.review_status != "reviewed"),
+        "output_path": str(out),
+    }
+
+
 def main() -> None:
     import argparse
     import json
@@ -290,7 +347,16 @@ def main() -> None:
     parser.add_argument("--delay", type=float, default=1.5)
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--output", type=str, default=None)
+    parser.add_argument("--export-review-md", type=str, default=None, help="Write a Markdown SME review worksheet instead of running eval")
     args = parser.parse_args()
+
+    if args.export_review_md:
+        info = export_sme_review_markdown(dataset_path=args.dataset, output_path=args.export_review_md)
+        print(
+            f"Exported SME review worksheet to {info['output_path']} "
+            f"({info['exported_cases']}/{info['total_cases']} cases, {info['unreviewed_cases']} unreviewed)"
+        )
+        return
 
     res = run_independent_suite(
         dataset_path=args.dataset,
