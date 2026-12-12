@@ -149,6 +149,10 @@ class Settings(BaseSettings):
         default="redis://localhost:6379/0",
         description="Redis connection URL for ScopedCacheManager and FastAPI rate limiting",
     )
+    REDIS_PASSWORD: str = Field(
+        default="evidenceflow_redis_secret",
+        description="Redis password used when connecting to Redis",
+    )
     REDIS_CACHE_PREFIX: str = Field(
         default="evidenceflow:cache",
         description="Key prefix used in Redis for ScopedCacheManager",
@@ -265,6 +269,52 @@ class Settings(BaseSettings):
                     "Security Violation: Non-local or production MCP requires a non-placeholder "
                     "MCP_AUTH_SECRET (>= 16 chars) or MCP_AUTH_TOKENS_JSON."
                 )
+
+        if is_prod:
+            if self.REDIS_ENABLED:
+                redis_placeholders = {
+                    "",
+                    "evidenceflow_redis_secret",
+                    "changeme",
+                    "password",
+                    "secret",
+                }
+                if (self.REDIS_PASSWORD or "").strip().lower() in redis_placeholders:
+                    raise ValueError(
+                        "Security Violation: REDIS_PASSWORD contains local-dev placeholder or is empty in production environment."
+                    )
+
+            api_placeholders = {
+                "changeme",
+                "your_api_key_here",
+                "dev-api-key",
+                "test-api-key",
+                "secret",
+                "password",
+            }
+            single_api_key = (self.API_KEY or "").strip()
+            if single_api_key and (
+                single_api_key.lower() in api_placeholders or len(single_api_key) < 16
+            ):
+                raise ValueError(
+                    "Security Violation: API_KEY contains a placeholder or weak value in production environment."
+                )
+
+            raw_api_json = (self.API_KEYS_JSON or "").strip()
+            if raw_api_json:
+                import json as _json
+
+                try:
+                    parsed_keys = _json.loads(raw_api_json)
+                except Exception:
+                    parsed_keys = {}
+                if isinstance(parsed_keys, dict):
+                    for k in parsed_keys.keys():
+                        clean_k = str(k).strip()
+                        if clean_k.lower() in api_placeholders or len(clean_k) < 16:
+                            raise ValueError(
+                                "Security Violation: API_KEYS_JSON contains a placeholder or weak API key in production environment."
+                            )
         return self
 
 

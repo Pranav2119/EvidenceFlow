@@ -9,14 +9,38 @@ from __future__ import annotations
 from collections.abc import MutableMapping
 import logging
 import os
+import threading
 import time
-from typing import Any, Callable, Iterator, List, Optional, Sequence, Tuple, Type, TypeVar
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, Type, TypeVar
 
 from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T", bound=BaseModel)
+
+_POOL_LOCK = threading.RLock()
+_REDIS_POOLS: Dict[Tuple[str, Optional[str]], Any] = {}
+
+
+def _get_redis_pool(url: str, password: Optional[str]) -> Any:
+    import redis
+
+    key = (url, password)
+    with _POOL_LOCK:
+        pool = _REDIS_POOLS.get(key)
+        if pool is None:
+            pool_kwargs: Dict[str, Any] = {
+                "decode_responses": True,
+                "socket_connect_timeout": 2.0,
+                "socket_timeout": 2.0,
+                "max_connections": 32,
+            }
+            if password:
+                pool_kwargs["password"] = password
+            pool = redis.ConnectionPool.from_url(url, **pool_kwargs)
+            _REDIS_POOLS[key] = pool
+        return pool
 
 
 def create_redis_client(
@@ -25,7 +49,7 @@ def create_redis_client(
     require_redis: bool = False,
 ) -> Optional[Any]:
     """
-    Creates and pings a Redis client.
+    Creates and pings a pooled Redis client.
     In production (or when require_redis=True), raises if Redis is unreachable.
     In development/test with require_redis=False, logs a warning and returns None.
     """
@@ -35,16 +59,17 @@ def create_redis_client(
 
     settings = get_settings()
     url = redis_url or getattr(settings, "REDIS_URL", "redis://localhost:6379/0")
+    password = (getattr(settings, "REDIS_PASSWORD", "") or "").strip() or None
     env = (os.getenv("APP_ENV") or getattr(settings, "APP_ENV", "development") or "").strip().lower()
     must_connect = require_redis or env in {"production", "prod"}
 
     try:
-        client = redis.Redis.from_url(
-            url,
-            decode_responses=True,
-            socket_connect_timeout=2.0,
-            socket_timeout=2.0,
-        )
+        from urllib.parse import urlparse
+
+        parsed = urlparse(url)
+        eff_pwd = None if parsed.password else password
+        pool = _get_redis_pool(url, eff_pwd)
+        client = redis.Redis(connection_pool=pool)
         client.ping()
         return client
     except Exception as exc:

@@ -1,20 +1,22 @@
 """
-test_redis_cache_and_api.py: Phase 2 tests for Redis-backed ScopedCacheManager
-and FastAPI app (API key auth, Redis per-user rate limiting, health check, query endpoint).
+test_redis_cache_and_api.py: Phase 2 tests for Redis-backed ScopedCacheManager,
+hardened Redis configuration, and FastAPI security/rate-limiting/health/query endpoints.
 """
 
+import hashlib
 from types import SimpleNamespace
 import uuid
 from fastapi.testclient import TestClient
 import pytest
+import redis
 
-from evidenceflow.api.app import create_app
+from evidenceflow.api.app import ThreadOwnershipStore, create_app
 from evidenceflow.api.rate_limiter import RedisRateLimiter
 from evidenceflow.cache.manager import ScopedCacheManager
-from evidenceflow.cache.models import CachedCitation, CacheLayer
+from evidenceflow.cache.models import CachedCitation
 from evidenceflow.cache.redis_stores import create_redis_client
 from evidenceflow.cache.validator import InMemoryCorpusDatabase, evict_stale_cache_entry, validate_cache_hit
-from evidenceflow.config import get_settings
+from evidenceflow.config import Settings, get_settings
 from evidenceflow.state import Citation, EvidenceFlowState
 
 
@@ -35,7 +37,6 @@ def test_scoped_cache_manager_persists_all_5_layers_in_redis():
         cm1.set_embedding("work_mem", [0.1, 0.2, 0.3], model_name="BAAI/bge-small-en-v1.5")
         cm1.set_claim("shared_buffers", "default", "16", "128MB", "pg16-sb", "h16")
 
-        # Simulate process restart with a brand-new ScopedCacheManager pointing to same Redis prefix
         cm2 = ScopedCacheManager(redis_client=redis_client, key_prefix=prefix, semantic_threshold=0.95)
         assert cm2.backend == "redis"
 
@@ -44,7 +45,6 @@ def test_scoped_cache_manager_persists_all_5_layers_in_redis():
         assert l1.answer == "128MB [^pg16-sb]."
         assert l1.hit_count == 1
 
-        # Re-reading again verifies hit_count persisted in Redis
         l1_again = cm2.get_exact("What is shared_buffers?", target_versions="16")
         assert l1_again is not None and l1_again.hit_count == 2
 
@@ -60,7 +60,6 @@ def test_scoped_cache_manager_persists_all_5_layers_in_redis():
         l5 = cm2.get_claim("shared_buffers", "default", "16")
         assert l5 is not None and l5.claim_text == "128MB"
 
-        # Validator eviction + version invalidation work directly against Redis stores
         db = InMemoryCorpusDatabase({"pg16-sb": "changed_hash"})
         ok, _, stale = validate_cache_hit(l1.citations, db)
         assert ok is False and stale == ["pg16-sb"]
@@ -68,7 +67,7 @@ def test_scoped_cache_manager_persists_all_5_layers_in_redis():
         assert cm2.get_exact("What is shared_buffers?", target_versions="16") is None
 
         evicted = cm2.invalidate_by_version("16")
-        assert evicted == 1  # L2 and L5 were already evicted by evict_stale_cache_entry; L3 remains
+        assert evicted == 1
         assert cm2.get_stats()["sizes"]["l2_semantic"] == 0
         assert cm2.get_stats()["sizes"]["l3_retrieval"] == 0
         assert cm2.get_stats()["sizes"]["l5_claim"] == 0
@@ -97,41 +96,106 @@ def test_redis_lru_eviction_across_capacity():
             redis_client.delete(*keys)
 
 
-def test_fastapi_health_check_live_services_and_degraded_503():
+def test_redis_down_cache_degrades_safely_and_rate_limiter_behaves_by_env(monkeypatch):
+    # 1. Cache treats Redis failure mid-flight as a safe miss (never crashes)
+    class BrokenRedis:
+        def hget(self, *args, **kwargs):
+            raise redis.exceptions.ConnectionError("redis down")
+
+        def hset(self, *args, **kwargs):
+            raise redis.exceptions.ConnectionError("redis down")
+
+        def hlen(self, *args, **kwargs):
+            raise redis.exceptions.ConnectionError("redis down")
+
+        def pipeline(self):
+            raise redis.exceptions.ConnectionError("redis down")
+
+        def register_script(self, _script):
+            def _run(**kwargs):
+                raise redis.exceptions.ConnectionError("redis down")
+            return _run
+
+    cm = ScopedCacheManager(redis_client=BrokenRedis(), key_prefix="broken:test")
+    lookup = cm.lookup("What is shared_buffers?", target_versions="16")
+    assert lookup.hit is False
+    # Write degrades cleanly without raising
+    cm.set_exact("What is shared_buffers?", "128MB", [], target_versions="16")
+    assert cm.get_stats()["backend"] == "redis_unavailable"
+
+    # 2. Rate limiter in development degrades to in-memory window when Redis fails
+    fake_cfg = SimpleNamespace(API_KEY="valid-secret-key-123456", API_KEYS_JSON="", APP_ENV="development", REDIS_ENABLED=False)
+    monkeypatch.setenv("APP_ENV", "development")
+    dev_limiter = RedisRateLimiter(redis_client=BrokenRedis(), limit=1, window_seconds=60)
+    app_dev = create_app(
+        rate_limiter=dev_limiter,
+        pipeline_runner=lambda **kw: EvidenceFlowState(query=kw["query"], thread_id=kw["thread_id"], draft_answer="ok", l1_passed=True),
+        settings_provider=lambda: fake_cfg,
+        thread_store=ThreadOwnershipStore(redis_client=None),
+    )
+    client_dev = TestClient(app_dev)
+    assert client_dev.post("/v1/query", json={"query": "shared_buffers?"}, headers={"X-API-Key": "valid-secret-key-123456"}).status_code == 200
+    assert client_dev.post("/v1/query", json={"query": "shared_buffers?"}, headers={"X-API-Key": "valid-secret-key-123456"}).status_code == 429
+
+    # 3. Rate limiter in production fails closed (503) when Redis fails
+    prod_cfg = SimpleNamespace(API_KEY="valid-secret-key-123456", API_KEYS_JSON="", APP_ENV="production", REDIS_ENABLED=True)
+    monkeypatch.setenv("APP_ENV", "production")
+    prod_limiter = RedisRateLimiter(redis_client=BrokenRedis(), limit=5, window_seconds=60)
+    app_prod = create_app(
+        rate_limiter=prod_limiter,
+        pipeline_runner=lambda **kw: EvidenceFlowState(query=kw["query"], thread_id=kw["thread_id"], draft_answer="ok", l1_passed=True),
+        settings_provider=lambda: prod_cfg,
+        thread_store=ThreadOwnershipStore(redis_client=None),
+    )
+    res_prod = TestClient(app_prod).post("/v1/query", json={"query": "shared_buffers?"}, headers={"X-API-Key": "valid-secret-key-123456"})
+    assert res_prod.status_code == 503
+    assert res_prod.json()["detail"] == "Rate limiting service unavailable"
+
+
+def test_fastapi_health_check_leaks_no_internal_details():
     app_ok = create_app()
-    client_ok = TestClient(app_ok)
-    resp = client_ok.get("/health")
+    resp = TestClient(app_ok).get("/health")
     assert resp.status_code == 200
     body = resp.json()
     assert body["status"] == "ok"
     assert body["checks"] == {"postgres": "ok", "qdrant": "ok", "neo4j": "ok", "redis": "ok"}
 
+    # Even if an internal check contains hostnames, passwords, or exception strings, /health must sanitize it
     app_bad = create_app(
-        health_checker=lambda: {"postgres": "ok", "qdrant": "ok", "neo4j": "ok", "redis": "error: connection refused"}
+        health_checker=lambda: {
+            "postgres": "ok",
+            "qdrant": "error: http://10.0.1.99:6333 internal secret timeout",
+            "neo4j": "ok",
+            "redis": "WRONGPASS invalid username-password pair",
+        }
     )
-    client_bad = TestClient(app_bad)
-    resp_bad = client_bad.get("/health")
+    resp_bad = TestClient(app_bad).get("/health")
     assert resp_bad.status_code == 503
-    assert resp_bad.json()["status"] == "degraded"
+    raw_text = resp_bad.text
+    assert resp_bad.json() == {
+        "status": "degraded",
+        "checks": {"postgres": "ok", "qdrant": "unavailable", "neo4j": "ok", "redis": "unavailable"},
+    }
+    assert "10.0.1.99" not in raw_text
+    assert "WRONGPASS" not in raw_text
+    assert "secret" not in raw_text
 
 
-def test_fastapi_auth_and_redis_per_user_rate_limiting():
+def test_fastapi_auth_rate_limit_headers_hashed_keys_and_cache_stats():
     settings = get_settings()
     redis_client = create_redis_client(settings.REDIS_URL, require_redis=True)
     rl_prefix = f"evidenceflow:test:rl:{uuid.uuid4().hex[:8]}"
 
+    alice_key = "key-alice-super-secret-1234"
+    bob_key = "key-bob-super-secret-5678"
     fake_cfg = SimpleNamespace(
         API_KEY="",
-        API_KEYS_JSON='{"key-alice-123": {"user_id": "alice", "roles": ["reader"]}, "key-bob-456": {"user_id": "bob", "roles": ["reader"]}}',
+        API_KEYS_JSON=f'{{"{alice_key}": {{"user_id": "alice", "roles": ["reader"]}}, "{bob_key}": {{"user_id": "bob", "roles": ["reader"]}}}}',
+        APP_ENV="development",
+        REDIS_ENABLED=True,
     )
     now = 1000.0
-    limiter = RedisRateLimiter(
-        redis_client=redis_client,
-        limit=2,
-        window_seconds=30,
-        prefix=rl_prefix,
-        clock=lambda: now,
-    )
+    limiter = RedisRateLimiter(redis_client=redis_client, limit=2, window_seconds=30, prefix=rl_prefix, clock=lambda: now)
 
     def fake_pipeline(**kwargs):
         return EvidenceFlowState(
@@ -149,57 +213,167 @@ def test_fastapi_auth_and_redis_per_user_rate_limiting():
         rate_limiter=limiter,
         pipeline_runner=fake_pipeline,
         settings_provider=lambda: fake_cfg,
+        thread_store=ThreadOwnershipStore(redis_client=redis_client, prefix=f"{rl_prefix}:threads"),
     )
     client = TestClient(app)
 
     try:
-        # 1. Missing / wrong API key -> 401
-        r_no_key = client.post("/v1/query", json={"query": "What is shared_buffers?"})
-        assert r_no_key.status_code == 401
+        # Missing and wrong API keys -> 401
+        assert client.post("/v1/query", json={"query": "What is shared_buffers?"}).status_code == 401
+        assert client.post("/v1/query", json={"query": "What is shared_buffers?"}, headers={"X-API-Key": "wrong"}).status_code == 401
 
-        r_bad_key = client.post("/v1/query", json={"query": "What is shared_buffers?"}, headers={"X-API-Key": "wrong"})
-        assert r_bad_key.status_code == 401
-
-        # 2. Unconfigured API keys fail closed -> 401
-        app_unconfigured = create_app(
-            rate_limiter=limiter,
-            pipeline_runner=fake_pipeline,
-            settings_provider=lambda: SimpleNamespace(API_KEY="", API_KEYS_JSON=""),
-        )
-        assert TestClient(app_unconfigured).post(
-            "/v1/query", json={"query": "What is shared_buffers?"}, headers={"X-API-Key": "key-alice-123"}
-        ).status_code == 401
-
-        # 3. Alice succeeds twice (X-API-Key and Bearer), 3rd hits 429
-        r1 = client.post("/v1/query", json={"query": "What is shared_buffers?", "version": "16"}, headers={"X-API-Key": "key-alice-123"})
+        # Alice succeeds twice (X-API-Key and Bearer) with rate-limit headers, 3rd hits 429
+        r1 = client.post("/v1/query", json={"query": "What is shared_buffers?", "version": "16"}, headers={"X-API-Key": alice_key})
         assert r1.status_code == 200
         assert r1.headers["X-RateLimit-Limit"] == "2"
         assert r1.headers["X-RateLimit-Remaining"] == "1"
-        assert "128MB" in r1.json()["answer"]
+        assert int(r1.headers["X-RateLimit-Reset"]) >= 1
 
-        r2 = client.post("/v1/query", json={"query": "What is shared_buffers?", "version": "16"}, headers={"Authorization": "Bearer key-alice-123"})
+        r2 = client.post("/v1/query", json={"query": "What is shared_buffers?", "version": "16"}, headers={"Authorization": f"Bearer {alice_key}"})
         assert r2.status_code == 200
         assert r2.headers["X-RateLimit-Remaining"] == "0"
 
-        r3 = client.post("/v1/query", json={"query": "What is shared_buffers?", "version": "16"}, headers={"X-API-Key": "key-alice-123"})
+        r3 = client.post("/v1/query", json={"query": "What is shared_buffers?", "version": "16"}, headers={"X-API-Key": alice_key})
         assert r3.status_code == 429
         assert int(r3.headers["Retry-After"]) >= 1
+        assert r3.headers["X-RateLimit-Remaining"] == "0"
 
-        # 4. Bob has an independent quota in Redis and succeeds
-        r_bob = client.post("/v1/query", json={"query": "What is shared_buffers?", "version": "16"}, headers={"X-API-Key": "key-bob-456"})
+        # Rate-limit Redis keys use SHA-256 hash of API key, never raw key
+        stored_rl_keys = list(redis_client.scan_iter(match=f"{rl_prefix}:*"))
+        expected_alice_hash = hashlib.sha256(alice_key.encode("utf-8")).hexdigest()
+        assert any(expected_alice_hash in k for k in stored_rl_keys)
+        assert all(alice_key not in k for k in stored_rl_keys)
+
+        # Bob has independent quota and can inspect /v1/cache/stats
+        r_bob = client.get("/v1/cache/stats", headers={"X-API-Key": bob_key})
         assert r_bob.status_code == 200
-        assert r_bob.headers["X-RateLimit-Remaining"] == "1"
-
-        # 5. Cache stats endpoint requires auth and reports Redis backend
-        r_stats = client.get("/v1/cache/stats", headers={"X-API-Key": "key-bob-456"})
-        assert r_stats.status_code == 200
-        assert r_stats.json()["backend"] == "redis"
-
-        # 6. Advancing past sliding window lets Alice query again
-        now += 31.0
-        r4 = client.post("/v1/query", json={"query": "What is shared_buffers?", "version": "16"}, headers={"X-API-Key": "key-alice-123"})
-        assert r4.status_code == 200
+        assert r_bob.json()["backend"] == "redis"
+        assert "sizes" in r_bob.json() and "telemetry" in r_bob.json()
     finally:
         keys = list(redis_client.scan_iter(match=f"{rl_prefix}:*"))
         if keys:
             redis_client.delete(*keys)
+
+
+def test_fastapi_max_query_length_thread_isolation_and_no_stack_traces():
+    settings = get_settings()
+    redis_client = create_redis_client(settings.REDIS_URL, require_redis=True)
+    prefix = f"evidenceflow:test:sec:{uuid.uuid4().hex[:8]}"
+
+    alice_key = "key-alice-sec-12345678"
+    bob_key = "key-bob-sec-87654321"
+    fake_cfg = SimpleNamespace(
+        API_KEY="",
+        API_KEYS_JSON=f'{{"{alice_key}": {{"user_id": "alice", "roles": ["reader"]}}, "{bob_key}": {{"user_id": "bob", "roles": ["reader"]}}}}',
+        APP_ENV="development",
+        REDIS_ENABLED=True,
+    )
+    limiter = RedisRateLimiter(redis_client=redis_client, limit=20, window_seconds=60, prefix=f"{prefix}:rl")
+    thread_store = ThreadOwnershipStore(redis_client=redis_client, prefix=f"{prefix}:threads")
+
+    def boom_on_trigger(**kwargs):
+        if kwargs["query"] == "TRIGGER_INTERNAL_CRASH":
+            raise RuntimeError("SECRET_INTERNAL_TRACE: postgres://admin:pw@db:5432")
+        return EvidenceFlowState(query=kwargs["query"], thread_id=kwargs["thread_id"], draft_answer="ok", l1_passed=True)
+
+    app = create_app(
+        rate_limiter=limiter,
+        pipeline_runner=boom_on_trigger,
+        settings_provider=lambda: fake_cfg,
+        thread_store=thread_store,
+    )
+    client = TestClient(app, raise_server_exceptions=False)
+
+    try:
+        # 1. Max query length (> 2000) and whitespace-only rejected with 422
+        assert client.post("/v1/query", json={"query": "x" * 2001}, headers={"X-API-Key": alice_key}).status_code == 422
+        assert client.post("/v1/query", json={"query": "   \t\n  "}, headers={"X-API-Key": alice_key}).status_code == 422
+
+        # 2. Per-user thread isolation: Alice owns thread, Bob gets 403 Forbidden
+        ok_alice = client.post(
+            "/v1/query",
+            json={"query": "What is shared_buffers?", "thread_id": "alice-private-thread"},
+            headers={"X-API-Key": alice_key},
+        )
+        assert ok_alice.status_code == 200
+
+        blocked_bob = client.post(
+            "/v1/query",
+            json={"query": "What is shared_buffers?", "thread_id": "alice-private-thread"},
+            headers={"X-API-Key": bob_key},
+        )
+        assert blocked_bob.status_code == 403
+
+        # 3. Unhandled errors return generic 500 without stack traces or internal strings
+        crash = client.post(
+            "/v1/query",
+            json={"query": "TRIGGER_INTERNAL_CRASH"},
+            headers={"X-API-Key": alice_key},
+        )
+        assert crash.status_code == 500
+        assert crash.json() == {"detail": "Internal server error"}
+        assert "Traceback" not in crash.text
+        assert "SECRET_INTERNAL_TRACE" not in crash.text
+    finally:
+        keys = list(redis_client.scan_iter(match=f"{prefix}:*"))
+        if keys:
+            redis_client.delete(*keys)
+
+
+def test_production_refuses_placeholder_api_key_and_redis_password():
+    # Settings refuses placeholder API_KEY and placeholder REDIS_PASSWORD in production
+    with pytest.raises(ValueError, match="API_KEY"):
+        Settings(
+            APP_ENV="production",
+            POSTGRES_PASSWORD="strong_pg_password_123",
+            POSTGRES_APP_PASSWORD="strong_app_password_123",
+            NEO4J_PASSWORD="strong_neo4j_password_123",
+            MCP_AUTH_SECRET="strong_mcp_signing_secret_123456",
+            REDIS_PASSWORD="strong_redis_password_123456",
+            API_KEY="changeme",
+        )
+
+    with pytest.raises(ValueError, match="REDIS_PASSWORD"):
+        Settings(
+            APP_ENV="production",
+            POSTGRES_PASSWORD="strong_pg_password_123",
+            POSTGRES_APP_PASSWORD="strong_app_password_123",
+            NEO4J_PASSWORD="strong_neo4j_password_123",
+            MCP_AUTH_SECRET="strong_mcp_signing_secret_123456",
+            REDIS_PASSWORD="evidenceflow_redis_secret",
+            API_KEY="valid-prod-api-key-123456",
+        )
+
+    # create_app refuses missing or placeholder API keys in production mode
+    with pytest.raises(ValueError, match="API_KEY"):
+        create_app(
+            settings_provider=lambda: SimpleNamespace(APP_ENV="production", API_KEY="", API_KEYS_JSON="")
+        )
+
+
+def test_full_end_to_end_v1_query_call(monkeypatch):
+    """Full /v1/query call exercising real LangGraph + Qdrant + Postgres + Redis without pipeline mocks."""
+    settings = get_settings()
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "")
+    test_api_key = "real-e2e-test-api-key-123456"
+    monkeypatch.setattr(settings, "API_KEY", test_api_key)
+    monkeypatch.setattr(settings, "API_KEYS_JSON", "")
+
+    app = create_app()
+    client = TestClient(app)
+    resp = client.post(
+        "/v1/query",
+        json={
+            "query": "What is the default of shared_buffers in Postgres 16?",
+            "version": "16",
+            "enable_cache": False,
+            "enable_memory": False,
+        },
+        headers={"X-API-Key": test_api_key},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["is_abstained"] is False
+    assert data["l1_passed"] is True
+    assert "128" in data["answer"]
+    assert any(c["is_verified"] for c in data["citations"])

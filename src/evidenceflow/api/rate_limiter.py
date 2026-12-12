@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from collections import defaultdict, deque
 from dataclasses import dataclass
+import logging
+import os
 import threading
 import time
 from typing import Any, Callable, Deque, Dict, Optional
@@ -14,6 +16,12 @@ import uuid
 
 from evidenceflow.cache.redis_stores import create_redis_client
 from evidenceflow.config import get_settings
+
+logger = logging.getLogger(__name__)
+
+
+class RateLimiterUnavailableError(RuntimeError):
+    """Raised in production when Redis is unreachable and rate limiting fails closed."""
 
 _SLIDING_WINDOW_LUA = """
 local key = KEYS[1]
@@ -94,31 +102,43 @@ class RedisRateLimiter:
     def backend(self) -> str:
         return "redis" if self._redis is not None else "memory"
 
-    def check(self, user_id: str) -> RateLimitResult:
-        """Records and checks whether user_id is within the allowed request quota."""
-        clean_uid = (user_id or "anonymous").strip()
+    def check(self, subject_key: str) -> RateLimitResult:
+        """
+        Records and checks whether subject_key (hashed API key) is within the allowed quota.
+        When Redis fails mid-request:
+          - In production: fails closed (raises RateLimiterUnavailableError -> HTTP 503).
+          - In development/test: logs warning and degrades to in-memory sliding window.
+        """
+        clean_key = (subject_key or "anonymous").strip()
         if self._lua is not None:
             now_ms = int(self._now() * 1000)
             window_ms = max(1000, self.window_seconds * 1000)
             member = f"{now_ms}:{uuid.uuid4().hex[:8]}"
-            res = self._lua(
-                keys=[f"{self.prefix}:{clean_uid}"],
-                args=[now_ms, window_ms, self.limit, member],
-            )
-            allowed = bool(int(res[0]))
-            remaining = int(res[1])
-            reset_s = max(1, int(res[2]))
-            return RateLimitResult(
-                allowed=allowed,
-                limit=self.limit,
-                remaining=remaining,
-                reset_after_seconds=reset_s,
-            )
+            try:
+                res = self._lua(
+                    keys=[f"{self.prefix}:{clean_key}"],
+                    args=[now_ms, window_ms, self.limit, member],
+                )
+                allowed = bool(int(res[0]))
+                remaining = int(res[1])
+                reset_s = max(1, int(res[2]))
+                return RateLimitResult(
+                    allowed=allowed,
+                    limit=self.limit,
+                    remaining=remaining,
+                    reset_after_seconds=reset_s,
+                )
+            except Exception as exc:
+                settings = get_settings()
+                env = (os.getenv("APP_ENV") or getattr(settings, "APP_ENV", "development") or "").strip().lower()
+                if env in {"production", "prod"}:
+                    raise RateLimiterUnavailableError("Rate limiting backend unavailable") from exc
+                logger.warning("Redis rate limiter error (%s); degrading to in-memory window.", exc)
 
         now_s = self._now()
         cutoff = now_s - self.window_seconds
         with self._mem_lock:
-            dq = self._mem_windows[clean_uid]
+            dq = self._mem_windows[clean_key]
             while dq and dq[0] <= cutoff:
                 dq.popleft()
             if len(dq) >= self.limit:

@@ -5,6 +5,8 @@
   "dataset_sha256": "1274d3fdd110da2987f51cd9d890f82a74941bb59955c54b8ff42900dd7316dd",
   "date": "2026-12-12",
   "git_commit": "aa8a361",
+  "unreliable": true,
+  "reliability_note": "Gemini free-tier daily quota (500 req/day) exhausted at d24; d24-d26 fell back deterministically and d27-d40 were caught upstream by guardrails. Re-run after quota reset.",
   "embedding_provider": "fastembed",
   "embedding_model": "BAAI/bge-small-en-v1.5",
   "vector_score_threshold": 0.6,

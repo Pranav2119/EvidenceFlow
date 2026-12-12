@@ -1,22 +1,31 @@
 """
 app.py: FastAPI application exposing EvidenceFlow AI over HTTP with:
-  - GET /health (PostgreSQL, Qdrant, Neo4j, Redis readiness check)
-  - POST /v1/query (API key authenticated + Redis per-user rate-limited query execution)
+  - GET /health (PostgreSQL, Qdrant, Neo4j, Redis readiness check without leaking internals)
+  - POST /v1/query (API key auth, Redis hashed-key rate limiting, per-user thread isolation)
   - GET /v1/cache/stats (authenticated cache telemetry)
+  - Global exception handler preventing stack traces in HTTP responses
 """
 
 from __future__ import annotations
 
 import logging
+import os
+import threading
 from typing import Any, Callable, Dict, List, Optional
 import uuid
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Response, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
-from evidenceflow.api.auth import APIPrincipal, extract_bearer_or_api_key, verify_api_key
-from evidenceflow.api.rate_limiter import RateLimitResult, RedisRateLimiter
+from evidenceflow.api.auth import (
+    APIPrincipal,
+    extract_bearer_or_api_key,
+    hash_api_key,
+    validate_api_startup_security,
+    verify_api_key,
+)
+from evidenceflow.api.rate_limiter import RateLimitResult, RateLimiterUnavailableError, RedisRateLimiter
 from evidenceflow.cache.redis_stores import create_redis_client
 from evidenceflow.config import get_settings
 from evidenceflow.graph.nodes.cache_gatekeeper import get_cache_manager
@@ -28,10 +37,18 @@ logger = logging.getLogger(__name__)
 class QueryRequest(BaseModel):
     query: str = Field(min_length=1, max_length=2000, description="User technical question")
     version: Optional[str] = Field(default=None, description="Optional PostgreSQL version scope (14, 15, 16)")
-    thread_id: Optional[str] = Field(default=None, description="Optional conversation thread identifier")
+    thread_id: Optional[str] = Field(default=None, max_length=128, description="Optional conversation thread identifier")
     enable_memory: bool = Field(default=False, description="Enable Neo4j multi-turn conversational memory")
     enable_cache: bool = Field(default=True, description="Enable 5-layer Redis-backed ScopedCacheManager")
     use_postgres_checkpointer: bool = Field(default=False, description="Persist LangGraph state to Postgres checkpointer")
+
+    @field_validator("query")
+    @classmethod
+    def _validate_non_blank_query(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("Query must not be empty or whitespace-only.")
+        return stripped
 
 
 class CitationResponse(BaseModel):
@@ -60,8 +77,59 @@ class QueryResponse(BaseModel):
     citations: List[CitationResponse] = Field(default_factory=list)
 
 
+class ThreadOwnershipStore:
+    """Binds thread_id -> user_id in Redis (with in-process fallback) for per-user isolation."""
+
+    def __init__(self, redis_client: Optional[Any] = None, prefix: str = "evidenceflow:thread_owner") -> None:
+        self._redis = redis_client
+        self._prefix = prefix
+        self._lock = threading.RLock()
+        self._owners: Dict[str, str] = {}
+
+    def verify_or_bind(self, thread_id: str, user_id: str) -> None:
+        clean_tid = thread_id.strip()
+        clean_uid = user_id.strip()
+        if not clean_tid or not clean_uid:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid thread_id or principal.")
+
+        if self._redis is not None:
+            rkey = f"{self._prefix}:{clean_tid}"
+            try:
+                was_set = bool(self._redis.set(rkey, clean_uid, nx=True))
+                if was_set:
+                    return
+                owner = self._redis.get(rkey)
+                if owner and str(owner) != clean_uid:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Access denied: thread belongs to another user.",
+                    )
+                return
+            except HTTPException:
+                raise
+            except Exception as exc:
+                settings = get_settings()
+                env = (os.getenv("APP_ENV") or getattr(settings, "APP_ENV", "development") or "").strip().lower()
+                if env in {"production", "prod"}:
+                    raise HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail="Thread isolation backend unavailable.",
+                    ) from exc
+                logger.warning("Redis thread ownership check degraded (%s); using local lock map.", exc)
+
+        with self._lock:
+            owner = self._owners.get(clean_tid)
+            if owner is None:
+                self._owners[clean_tid] = clean_uid
+            elif owner != clean_uid:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Access denied: thread belongs to another user.",
+                )
+
+
 def default_health_check() -> Dict[str, str]:
-    """Probes PostgreSQL, Qdrant, Neo4j, and Redis connectivity."""
+    """Probes PostgreSQL, Qdrant, Neo4j, and Redis connectivity without exposing error strings."""
     settings = get_settings()
     checks: Dict[str, str] = {}
 
@@ -75,7 +143,8 @@ def default_health_check() -> Dict[str, str]:
             conn.execute("SELECT 1;")
         checks["postgres"] = "ok"
     except Exception as exc:
-        checks["postgres"] = f"error: {exc}"
+        logger.warning("Health check failed for postgres: %s", exc)
+        checks["postgres"] = "unavailable"
 
     # 2. Qdrant
     try:
@@ -85,7 +154,8 @@ def default_health_check() -> Dict[str, str]:
         client.get_collections()
         checks["qdrant"] = "ok"
     except Exception as exc:
-        checks["qdrant"] = f"error: {exc}"
+        logger.warning("Health check failed for qdrant: %s", exc)
+        checks["qdrant"] = "unavailable"
 
     # 3. Neo4j
     try:
@@ -95,18 +165,20 @@ def default_health_check() -> Dict[str, str]:
             session.run("RETURN 1").consume()
         checks["neo4j"] = "ok"
     except Exception as exc:
-        checks["neo4j"] = f"error: {exc}"
+        logger.warning("Health check failed for neo4j: %s", exc)
+        checks["neo4j"] = "unavailable"
 
     # 4. Redis
     try:
         r = create_redis_client(getattr(settings, "REDIS_URL", None), require_redis=True)
         if r is None:
-            checks["redis"] = "error: unavailable"
+            checks["redis"] = "unavailable"
         else:
             r.ping()
             checks["redis"] = "ok"
     except Exception as exc:
-        checks["redis"] = f"error: {exc}"
+        logger.warning("Health check failed for redis: %s", exc)
+        checks["redis"] = "unavailable"
 
     return checks
 
@@ -125,8 +197,12 @@ def create_app(
     pipeline_runner: Optional[Callable[..., Any]] = None,
     health_checker: Optional[Callable[[], Dict[str, str]]] = None,
     settings_provider: Optional[Callable[[], Any]] = None,
+    thread_store: Optional[ThreadOwnershipStore] = None,
 ) -> FastAPI:
     """Builds the EvidenceFlow FastAPI application with injectable dependencies for clean testing."""
+    cfg_fn = settings_provider or get_settings
+    validate_api_startup_security(cfg_fn())
+
     app = FastAPI(
         title="EvidenceFlow AI API",
         version="0.2.0",
@@ -134,14 +210,31 @@ def create_app(
     )
 
     _limiter_holder: Dict[str, Optional[RedisRateLimiter]] = {"instance": rate_limiter}
+    _thread_holder: Dict[str, Optional[ThreadOwnershipStore]] = {"instance": thread_store}
     run_fn = pipeline_runner or run_pipeline
     health_fn = health_checker or default_health_check
-    cfg_fn = settings_provider or get_settings
+
+    @app.exception_handler(Exception)
+    async def _unhandled_exception_handler(_request: Request, exc: Exception) -> JSONResponse:
+        logger.exception("Unhandled API exception: %s", exc)
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={"detail": "Internal server error"},
+        )
 
     def _get_limiter() -> RedisRateLimiter:
         if _limiter_holder["instance"] is None:
             _limiter_holder["instance"] = RedisRateLimiter()
         return _limiter_holder["instance"]
+
+    def _get_thread_store() -> ThreadOwnershipStore:
+        if _thread_holder["instance"] is None:
+            settings = cfg_fn()
+            redis_client = None
+            if getattr(settings, "REDIS_ENABLED", True):
+                redis_client = create_redis_client(getattr(settings, "REDIS_URL", None), require_redis=False)
+            _thread_holder["instance"] = ThreadOwnershipStore(redis_client=redis_client)
+        return _thread_holder["instance"]
 
     def _authenticate(
         x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
@@ -155,7 +248,14 @@ def create_app(
         principal: APIPrincipal = Depends(_authenticate),
     ) -> APIPrincipal:
         limiter = _get_limiter()
-        rl = limiter.check(principal.user_id)
+        rl_subject = principal.api_key_hash or hash_api_key(principal.user_id)
+        try:
+            rl = limiter.check(rl_subject)
+        except RateLimiterUnavailableError:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Rate limiting service unavailable",
+            )
         headers = _rate_limit_headers(rl)
         for k, v in headers.items():
             response.headers[k] = v
@@ -170,12 +270,16 @@ def create_app(
 
     @app.get("/health")
     def health() -> JSONResponse:
-        checks = health_fn()
-        all_ok = all(v == "ok" for v in checks.values())
+        raw_checks = health_fn()
+        sanitized_checks = {
+            str(k): ("ok" if str(v).lower() == "ok" else "unavailable")
+            for k, v in raw_checks.items()
+        }
+        all_ok = bool(sanitized_checks) and all(v == "ok" for v in sanitized_checks.values())
         code = status.HTTP_200_OK if all_ok else status.HTTP_503_SERVICE_UNAVAILABLE
         return JSONResponse(
             status_code=code,
-            content={"status": "ok" if all_ok else "degraded", "checks": checks},
+            content={"status": "ok" if all_ok else "degraded", "checks": sanitized_checks},
         )
 
     @app.post("/v1/query", response_model=QueryResponse)
@@ -183,7 +287,9 @@ def create_app(
         payload: QueryRequest,
         principal: APIPrincipal = Depends(_authenticate_and_rate_limit),
     ) -> QueryResponse:
-        thread_id = payload.thread_id or f"api-{principal.user_id}-{uuid.uuid4().hex[:8]}"
+        thread_id = (payload.thread_id or "").strip() or f"api-{principal.user_id}-{uuid.uuid4().hex[:8]}"
+        _get_thread_store().verify_or_bind(thread_id, principal.user_id)
+
         state = run_fn(
             query=payload.query,
             version=payload.version,
