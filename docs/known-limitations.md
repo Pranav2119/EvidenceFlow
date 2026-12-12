@@ -184,6 +184,20 @@ Per design principle, EvidenceFlow does **not** maintain brittle product blackli
 
 ---
 
+## 11. Pre-Existing Test Suite Known Issues (Baseline)
+
+Two tests in the baseline suite (`451 passed, 2 failed`) fail due to pre-existing test-expectation / data mismatches rather than Phase 0 documentation changes:
+
+1. **`tests/test_l2_judge.py::test_end_to_end_workflow_with_l2_judge_invocation`**
+   - **Observed Failure**: Fails either at `assert final_state["contradiction_detected"] is True` (when live Gemini LLM contradiction analysis returns `False` non-deterministically) or at `assert final_state["l2_invoked"] is True` (when offline deterministic synthesis triggers `verifier` -> `VALUE_MISMATCH` and routes to `abstention` before reaching the `judge` node).
+   - **Root Cause**: The end-to-end test does not stub `answer_writer` / `contradiction_analyst` deterministically and expects the pipeline to pass L1/L1.5 verification on synthetic comparative passages (`pg14-dirty` vs `pg16-dirty`).
+
+2. **`tests/test_postgres_ledger.py::test_process_restart_persistence_and_thread_isolation`**
+   - **Observed Failure**: Fails at Step 5 (`assert res_beta["l1_passed"] is True`) on the query *"What is the default of fsync in Postgres 16?"*.
+   - **Root Cause**: The indexed PostgreSQL 16 documentation passage (`pg16-runtime-config-wal-fsync`) describes `fsync` behavior without explicitly stating its default value (`on`). Both Gemini and the offline deterministic fallback therefore correctly abstain (`ABSTAINED` / `NO_SUBSTANTIVE_EVIDENCE`), setting `l1_passed=False`.
+
+---
+
 ## Summary Matrix
 
 | Limitation | Severity | Trigger Condition | Current Safeguard | Planned Architectural Fix |
@@ -198,3 +212,5 @@ Per design principle, EvidenceFlow does **not** maintain brittle product blackli
 | **Vocab Guard Lexical Boundary** | Medium / Semantic Boundary | Off-domain question using in-vocabulary corpus words | Downstream retriever & L2 verifier | NLI semantic intent classification |
 | **Offline Fallback Attribute Match** | Low / Design Feature | Query asking for an attribute not in substantive sentence | Fail-closed abstention (`NO_SUBSTANTIVE_EVIDENCE`) | Live LLM synthesis mode (standard path) |
 | **Layer 1 Guardrail Gaps (`d30`, `d40`)** | Low / Layer 1 Boundary | Non-standard injection phrasing or non-Postgres DB with common DB words | Downstream corpus retriever & L2 verifier | Multi-layered defense-in-depth (zero leakage maintained) |
+| **L2 Judge E2E Test Fragility** | Low / Test Issue | `test_end_to_end_workflow_with_l2_judge_invocation` relies on live LLM or hits `VALUE_MISMATCH` in fallback | Deterministic fallback abstains safely | Mock LLM client or align synthetic comparative fixture with verifier rules |
+| **`fsync` Default Test Assumption** | Low / Test Issue | `test_process_restart_persistence_and_thread_isolation` expects `l1_passed=True` for `fsync` default | Pipeline rightly abstains when chunk omits default | Update test query in Step 5 to a parameter whose default is documented (e.g., `wal_level`) |

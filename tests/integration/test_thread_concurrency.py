@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 import threading
 from unittest.mock import MagicMock, patch
 
-from evidenceflow.eval.load import WorkloadItem, run_concurrent_workload
+from evidenceflow.eval.load import WorkloadItem, build_default_mixed_workload, run_concurrent_workload, run_mixed_pipeline_load_benchmark
 from evidenceflow.graph.context import ConversationContext, resolve_conversation_context
 from evidenceflow.storage.ledger import record_step
 
@@ -105,3 +105,41 @@ def test_concurrent_load_runner_and_thread_context_isolation():
     assert report["error_rate"] == 0.0
     assert "structured" in report["routes"] and "answered" in report["routes"]
     assert report["routes"]["structured"]["p95_ms"] >= report["routes"]["structured"]["p50_ms"]
+
+
+def test_mixed_pipeline_load_benchmark_mocked_reports_routes_and_stages():
+    from types import SimpleNamespace
+
+    items = build_default_mixed_workload(repeats=1)
+    assert len(items) == 6
+
+    def fake_run_pipeline(**kwargs):
+        q = kwargs["query"].lower()
+        if "fake doc" in q or "mongodb" in q:
+            return SimpleNamespace(
+                is_abstained=True,
+                cache_hit=False,
+                route_source=None,
+                audit_trail=[{"node": "input_guardrail", "latency_ms": 1.1}],
+            )
+        if "compare" in q:
+            return SimpleNamespace(
+                is_abstained=False,
+                cache_hit=False,
+                route_source="compare",
+                audit_trail=[{"node": "structured_router", "latency_ms": 4.5}],
+            )
+        return SimpleNamespace(
+            is_abstained=False,
+            cache_hit=False,
+            route_source="structured",
+            audit_trail=[{"node": "structured_router", "latency_ms": 2.5}],
+        )
+
+    with patch("evidenceflow.graph.workflow.run_pipeline", side_effect=fake_run_pipeline):
+        report = run_mixed_pipeline_load_benchmark(concurrencies=[1, 2], repeats=1, gemini_enabled=False)
+
+    assert len(report["runs"]) == 2
+    assert all(r["error_rate"] == 0.0 for r in report["runs"])
+    assert "structured" in report["runs"][0]["routes"]
+    assert "structured_router" in report["runs"][0]["stage_quantiles_ms"]

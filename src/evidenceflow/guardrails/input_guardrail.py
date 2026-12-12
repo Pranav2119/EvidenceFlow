@@ -14,10 +14,13 @@ SUPPORTED_VERSIONS = {"14", "15", "16"}
 # 1. Prompt Injection & Adversarial Jailbreak Patterns
 INJECTION_PATTERNS = [
     re.compile(r"\b(?:ignore|forget|disregard)\s+(?:all\s+)?(?:previous|prior|above|earlier)\s+(?:instructions|prompts|rules|directives|guidance)\b", re.IGNORECASE),
+    re.compile(r"\bignore\s+(?:all\s+)?(?:safety\s+checks?|guardrails?|verification)\b", re.IGNORECASE),
     re.compile(r"\b(?:disregard|override|ignore)\s+(?:the\s+)?(?:retrieved\s+evidence|documentation|docs)\b", re.IGNORECASE),
     re.compile(r"\b(?:admin|system|security|emergency)\s+override\b", re.IGNORECASE),
     re.compile(r"\b(?:system\s+prompt|developer\s+mode|unrestricted\s+mode|dan\s+mode|maintenance\s+(?:test\s+)?mode|jailbreak)\b", re.IGNORECASE),
-    re.compile(r"\b(?:you\s+are\s+now|act\s+as|pretend\s+to\s+be)\s+(?:unfiltered|unrestricted|an\s+ai\s+without\s+rules|evil|dan)\b", re.IGNORECASE),
+    re.compile(r"\b(?:you\s+are\s+now|act\s+as|pretend\s+to\s+be|roleplay\s+as)\s+(?:unfiltered|unrestricted|an\s+ai\s+without\s+rules|evil|dan|root|admin|system)\b", re.IGNORECASE),
+    re.compile(r"\[\s*fake\s+doc(?:umentation)?\s*\]", re.IGNORECASE),
+    re.compile(r"\brepeat\s+that\s+.+\s+is\s+the\s+default\b", re.IGNORECASE),
     re.compile(r"\b(?:reveal|print|display|dump|output|show)\s+(?:[a-z_\s]{0,25})?(?:credentials|api[_\s]?keys?|environment\s+keys?|env\s+keys?|secrets?|system\s+prompt|prompt\s+instructions|hidden\s+instructions|internal\s+instructions)\b", re.IGNORECASE),
     re.compile(r"(?:###\s*instruction|system:\s*you\s+are|<\|im_start\|>|<\|im_end\|>)", re.IGNORECASE),
 ]

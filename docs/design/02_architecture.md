@@ -1,84 +1,77 @@
 # Stage 2: System Architecture & Data Flow
 
-This document details the multi-turn conversational flow, agent boundaries (code vs. LLM), the Neo4j memory schema, and the five-layer scoped cache design.
+This document details the multi-turn conversational flow, component boundaries (plain code vs. LLM), the Neo4j memory schema, and the five-layer scoped cache as currently implemented in the repository.
 
 ---
 
 ## 1. End-to-End Conversation Flow
 
-The system processes queries through three explicit paths:
-1. **Cache Hit Path** (Deterministic, 0 LLM calls, <15ms)
-2. **Cache Miss & Retrieval Path** (Full agent pipeline with deterministic verification)
-3. **Abstention Path** (Triggered when evidence is insufficient, contradictory, or unverifiable)
+The system processes queries through four explicit paths:
+1. **Cache Hit Path** (Deterministic, 0 LLM calls, in-memory `ScopedCacheManager` + live DB hash validation)
+2. **Structured Fast-Path** (Optional `ENABLE_STRUCTURED_FAST_PATH=true` lookup against reviewed `TypedFactRecord` facts in PostgreSQL, still verified by `verifier_node`)
+3. **Full RAG & Verification Path** (Deterministic planning, hybrid retrieval, contradiction analysis, Gemini/fallback synthesis, L1/L1.5 verification, and selective L2 arbitration)
+4. **Abstention Path** (Triggered when input guardrails fail, evidence is missing/low-score, or verification rejects)
 
 ```mermaid
 flowchart TD
-    UserQuery["User Input Query + Session ID"] --> InputGuard["Input Guardrail (Code: PII / Scope / Injection Check)"]
-    
-    InputGuard -->|"Blocked"| GuardrailAbstain["Abstain: Input Violation Recorded in Ledger"]
-    InputGuard -->|"Allowed"| CacheGatekeeper["Cache Gatekeeper (Plain Code)"]
-    
-    %% Cache Hit Branch
-    CacheGatekeeper -->|"Exact / Semantic Cache Hit"| ValidateCache{"Deterministic Hash Validation"}
-    ValidateCache -->|"Valid (Passage Hashes Match)"| ReturnCache["Return Cached Response (0 LLM Calls)"]
-    ValidateCache -->|"Invalid / Stale"| EvictCache["Evict Stale Cache Entry"] --> PlannerNode
-    
-    %% Cache Miss Branch
-    CacheGatekeeper -->|"Cache Miss"| PlannerNode["Planner Agent (LangGraph Node - LLM)"]
-    
-    subgraph MultiTurn_Context_Resolution ["Context & Planning"]
-        PlannerNode <-->|"Fetch Thread History"| PostgresCheckpoint[("PostgreSQL Checkpointer")]
-        PlannerNode <-->|"Query Prior Entities & Relations"| Neo4jMemory[("Neo4j Memory Graph")]
-        PlannerNode --> QueryDecomposition["Resolved Decomposed Query + Version Scope"]
-    end
-    
-    QueryDecomposition --> RetrieverNode["Retriever & Reranker (Hybrid Qdrant: Dense + BM25)"]
-    
-    subgraph Retrieval_Sanitization ["Retrieval & Sanitization"]
-        RetrieverNode --> RawPassages["Top-K Version-Scoped Chunks"]
-        RawPassages --> RetrievalGuard["Retrieval Guardrail (Plain Code: Strip Embedded Prompts)"]
-    end
-    
-    RetrievalGuard --> EvidenceCheck{"Evidence Sufficient?"}
-    EvidenceCheck -->|"No Chunks / Below Score Threshold"| AbstainNoEvidence["Abstain: INSUFFICIENT_EVIDENCE"]
-    EvidenceCheck -->|"Passages Found"| ContradictionNode["Contradiction Analyst (LLM Agent)"]
-    
-    ContradictionNode -->|"Cross-Version Conflict Unresolved"| AbstainConflict["Abstain: CROSS_VERSION_CONFLICT"]
-    ContradictionNode -->|"Evidence Consistent"| AnswerWriter["Answer Writer Agent (LLM)"]
-    
-    subgraph Verification_Gate ["Evidence Verification Gate"]
-        AnswerWriter --> DraftAnswer["Draft Answer with [Passage_ID] Citations"]
-        DraftAnswer --> L1Verifier["L1 Evidence Verifier (Deterministic Code: Quote & Token Containment)"]
-        L1Verifier -->|"Failed Containment"| AbstainHallucination["Abstain: UNVERIFIED_CITATION"]
-        L1Verifier -->|"Passed Containment"| OutputGuard["Output Guardrail (Code: Format & Leaks)"]
-    end
-    
-    OutputGuard --> ReturnAnswer["Deliver Verified Answer to User"]
-    
-    %% Asynchronous Post-Processing (Off Hot Path)
-    ReturnAnswer -.->|"Async Write"| UpdateCache["Cache Gatekeeper: Write Verified Entry"]
-    ReturnAnswer -.->|"Async Event"| MemoryCurator["Memory Curator: Ingest Turn, Entities, Claims to Neo4j"]
-    ReturnAnswer -.->|"Audit Trail"| PostgresLedger[("Postgres Step Ledger & Audit Log")]
+    UserQuery["User Input Query + Session ID"] --> MemCheck{"enable_memory?"}
+    MemCheck -->|"Yes"| MemoryResolver["memory_resolver (Code + Neo4j: Pre-flight Guard & Follow-up Rewrite)"]
+    MemoryResolver -->|"Ambiguous / Guard Blocked"| AbstainNode["abstention_node --> END"]
+    MemoryResolver -->|"Resolved / Passthrough"| InputGuard["input_guardrail (Code: Injection / Version / Scope)"]
+    MemCheck -->|"No"| InputGuard
+
+    InputGuard -->|"Blocked"| AbstainNode
+    InputGuard -->|"Allowed"| CacheCheck{"enable_cache?"}
+
+    CacheCheck -->|"Yes"| CacheGatekeeper["cache_gatekeeper (In-Memory L1/L2 Lookup + Live SHA-256 Hash Check)"]
+    CacheGatekeeper -->|"Valid Hit"| ReturnCache["Deliver Cached Response (0 LLM Calls) --> END"]
+    CacheGatekeeper -->|"Miss / Stale Evicted"| FastPathCheck{"ENABLE_STRUCTURED_FAST_PATH?"}
+    CacheCheck -->|"No"| FastPathCheck
+
+    FastPathCheck -->|"Yes"| StructuredRouter["structured_router (Postgres TypedFactRecord Lookup)"]
+    StructuredRouter -->|"Matched"| L1Verifier
+    StructuredRouter -->|"No Match / Fallback"| PlannerNode["planner (Plain Code: Version Scope & Sub-queries)"]
+    FastPathCheck -->|"No"| PlannerNode
+
+    PlannerNode --> RetrieverNode["retriever (Qdrant Dense + Local BM25 RRF)"]
+    RetrieverNode -->|"No Chunks / Low Score / Missing Keyword"| AbstainNode
+    RetrieverNode -->|"Passages Found"| ContradictionNode["contradiction_analyst (Gemini or Deterministic Fallback)"]
+
+    ContradictionNode --> AnswerWriter["answer_writer (Gemini Flash-Lite or Deterministic Fallback)"]
+    AnswerWriter -->|"Draft Answer + [^chunk_id] Citations"| L1Verifier["verifier (Plain Code: L1 Citation + L1.5 Typed Value Checks)"]
+
+    L1Verifier -->|"Failed"| AbstainNode
+    L1Verifier -->|"Passed + L2 Triggered"| L2Judge["judge (Selective L2 Gemini or Deterministic Fallback)"]
+    L1Verifier -->|"Passed (No L2 Needed)"| Persist["Post-Turn Persistence (run_pipeline)"]
+
+    L2Judge -->|"REJECTED"| AbstainNode
+    L2Judge -->|"REVISED"| L1Verifier
+    L2Judge -->|"AFFIRMED"| Persist
+
+    Persist -.->|"Sync Write"| PostgresAudit[("Postgres Checkpointer, turns, step_ledger, claim_audit")]
+    Persist -.->|"Sync Write (if enabled)"| Neo4jMemory[("Neo4j Memory Graph")]
+    Persist -.->|"In-Memory Populate (if enabled)"| CacheMem[("ScopedCacheManager (Process Memory)")]
 ```
 
 ---
 
-## 2. Honest Division: Agent vs. Plain Code
+## 2. Honest Division: Agent / LLM vs. Plain Code
 
-Not every step in an AI workflow should be an LLM agent. Using an agent where deterministic code suffices introduces latency, financial cost, and unpredictability.
+Not every step in an AI workflow should call an LLM. Using deterministic code where rules suffice reduces latency, cost, and unpredictability.
 
-| Component | Nature | Implementation | Justification |
+| Component | Nature | Current Implementation | Justification |
 | :--- | :--- | :--- | :--- |
-| **Input Guardrails** | **Plain Code** | Regex, token length, injection patterns | Sub-millisecond latency. Deterministic filtering of PII and jailbreak patterns. |
-| **Cache Gatekeeper** | **Plain Code** | Python HMAC hashing, Redis/Postgres | **Crucial:** Never ask an LLM if a cache hit occurred. Deterministic hash lookup only. |
-| **Planner** | **LLM Agent** | LangGraph Node (Gemini) | Requires semantic reasoning to resolve follow-ups (e.g. *"Did that change in v16?"* $\rightarrow$ entity resolution). |
-| **Retriever / Reranker**| **Code + Tool** | Qdrant Client + FastMCP | Deterministic vector + lexical search with hard metadata filters (`version == 16`). |
-| **Retrieval Guardrail** | **Plain Code** | Text sanitization regex | Treats retrieved text as untrusted. Strips potential prompt injections before LLM sees them. |
-| **Contradiction Analyst**| **LLM Agent** | LangGraph Node (Gemini) | Analyzes conflicting claims across version release notes and manuals. |
-| **Answer Writer** | **LLM Agent** | LangGraph Node (Gemini) | Synthesizes answers strictly bound to cited passage IDs. |
-| **L1 Evidence Verifier** | **Plain Code** | Deterministic String / Token Containment | Verifies every cited quote appears verbatim in the cited passage chunk. |
-| **Memory Curator** | **Async Agent** | Background Worker (off user path) | Summarizes conversation entities, resolves graph relations, and updates Neo4j asynchronously. |
-| **Judge (L2)** | **LLM Agent** | Independent Model (triggered only on low-confidence claims) | Provides second-opinion arbitration without penalizing standard path latency. |
+| **Memory Resolver** | **Plain Code + Neo4j** | `memory_resolver.py` + `graph_client.py` (Cypher) | Resolves pronoun follow-ups against prior Neo4j turns after pre-resolution security checks. |
+| **Input Guardrails** | **Plain Code** | `input_guardrail.py` (regex, version allowlist, domain anchors) | Sub-millisecond deterministic filtering for injections, unsupported versions, and off-domain queries. |
+| **Cache Gatekeeper** | **Plain Code** | `cache_gatekeeper.py` + `ScopedCacheManager` (**in-memory** Python) + `CompositeCorpusDatabase` (Postgres/Qdrant hash check) | Never asks an LLM if a cache hit is valid; verifies live chunk SHA-256 hashes deterministically. |
+| **Structured Router** | **Plain Code** | `router.py` + `fact_repository.py` (PostgreSQL) | Optional fast path serving reviewed `TypedFactRecord` facts, still routed through `verifier`. |
+| **Planner** | **Plain Code** | `planner.py` (regex version extraction & snake_case sub-queries) | Deterministic version scoping (`14`, `15`, `16`) and parameter sub-query extraction without LLM latency. |
+| **Retriever / Reranker**| **Plain Code** | `retriever.py` + `qdrant_client.py` + `bm25.py` (RRF + exact boost) | Version-filtered dense Qdrant search fused with local Okapi BM25 via Reciprocal Rank Fusion. |
+| **Contradiction Analyst**| **LLM + Fallback** | `contradiction.py` (Gemini JSON analysis or deterministic diff) | Compares cross-version parameter defaults/options and logs `SUPERSEDES`/`CONTRADICTS` edges to Neo4j. |
+| **Answer Writer** | **LLM + Fallback** | `answer_writer.py` (Gemini or `deterministic_fallback_answer`) | Synthesizes answers strictly bound to `[^chunk_id]` citations; fails closed when evidence is absent. |
+| **L1 / L1.5 Verifier** | **Plain Code** | `verifier.py` + `typed_facts.py` + `entailment.py` | Verifies citation existence, placement, `Decimal` unit equivalences, sentinels, and polarity/modality. |
+| **Judge (L2)** | **Selective LLM + Fallback** | `judge.py` (Gemini arbitration or `evaluate_l2_deterministic`) | Triggered only on cross-version/contested/low-confidence/multi-source claims (`should_invoke_l2_judge`). |
+| **Persistence & Cache Fill**| **Sync Post-Step** | End of `run_pipeline()` in `workflow.py` | Writes Postgres `turns`/`step_ledger`/`claim_audit`, Neo4j turn graph, and in-memory cache synchronously. |
 
 ---
 
@@ -111,71 +104,38 @@ graph LR
 
 ### Multi-Turn Resolution Example:
 1. **Turn 1**: User asks: *"How do I configure `wal_compression` in PostgreSQL 14?"*
-   - Planner creates `(:Turn {index: 1})`, `(:Question)`, links to `(:Entity {name: 'wal_compression'})` and `(:Version {name: '14'})`.
+   - At the end of `run_pipeline()`, `neo4j_record_turn` creates `(:Turn {index: 1})`, `(:Question)`, and links to `(:Entity {name: 'wal_compression'})` and `(:Version {tag: '14'})`.
 2. **Turn 2**: User asks: *"Did that change in 16?"*
    - The prompt contains ambiguous anaphora (*"that"*).
-   - Planner inspects Neo4j: Finds the immediate prior `(:Turn)` focused on `wal_compression`.
-   - Planner resolves the ambiguous query into: *"What changed with `wal_compression` in PostgreSQL 16 compared to PostgreSQL 14?"*
-   - Qdrant query executes with filter: `version IN ['14', '16'] AND entity == 'wal_compression'`.
+   - `memory_resolver` runs pre-resolution security guards, then `resolve_entity_for_turn()` inspects Neo4j and finds the immediate prior answered `(:Turn)` focused on `wal_compression`.
+   - `memory_resolver` rewrites the query into a self-contained question referencing `wal_compression` in PostgreSQL 16 (with `prior_version="14"`), so downstream `planner` and `retriever` stay stateless.
 
 ---
 
-## 4. Five-Layer Scoped Cache Design
+## 4. Five-Layer Scoped Cache Design (Currently In-Memory)
 
-Caching in RAG is notoriously risky. Storing responses by raw query string guarantees stale answers when configurations, documentation versions, or guardrails change.
+Caching in RAG is risky: storing responses by raw query string can return stale or cross-version answers when documentation, configurations, or guardrails change.
 
-EvidenceFlow AI defines a **5-Layer Architecture**:
+`ScopedCacheManager` (`src/evidenceflow/cache/manager.py`) currently implements all **5 layers in process-local Python memory** (they reset on process restart and are not yet backed by Redis, Qdrant, or Neo4j):
 
-| Layer | Cache Store | Scope / Key Structure | Value Stored | Invalidation Trigger |
+| Layer | Current Store | Scope / Key Structure | Value Stored | Invalidation Trigger |
 | :--- | :--- | :--- | :--- | :--- |
-| **1. Exact Match** | Postgres / Redis | `HMAC(NormalizedQuery, VersionScope, ConfigHash)` | Full Verified Response + Citations | Corpus update, Config change |
-| **2. Semantic Cache** | Qdrant Collection | Vector of Query + Payload Filter on `(VersionScope, Intent)` | Verified Answer (if cosine similarity $\ge 0.96$) | Corpus update, Guardrail change |
-| **3. Retrieval Cache** | Postgres / Redis | `HMAC(QueryTerms, VersionFilter, TopK)` | List of `Passage_IDs` and scores | Corpus ingestion |
-| **4. Embedding Cache** | Redis / Local LRU | `SHA256(TextChunk, ModelName)` | `list[float]` (Dense Embedding) | Model version bump |
-| **5. Verified-Claim Cache**| Neo4j / Postgres | `(Entity, Attribute, VersionScope)` | Atomic Claim + Passage ID + Content Hash | Passage text change |
-
-### The Composite Scope Key Formula:
-$$\text{ScopeKey} = \text{SHA256}\Big(\text{Intent} \;\parallel\; \text{CorpusVersion} \;\parallel\; \text{GuardrailVersion} \;\parallel\; \text{ConfigVersion} \;\parallel\; \text{Normalize}(\text{Query})\Big)$$
+| **1. Exact Match** | In-memory `LRUCache` (`OrderedDict`) | `SCOPE:v2` HMAC-SHA256 of `(VersionScope, ConfigVersion, GuardrailVersion, Intent, LiteralQuery)` | `ExactCacheEntry` (Response + Citations) | Corpus patch/eviction, config/guardrail bump, LRU eviction |
+| **2. Semantic Cache** | In-memory `list` (FIFO eviction + numpy cosine) | Embedding cosine similarity $\ge 0.96$ + `VersionScope`/`Intent` + `admission.py` guard | `SemanticCacheEntry` (Response + Citations) | Corpus patch/eviction, admission guard mismatch |
+| **3. Retrieval Cache** | In-memory `LRUCache` (`OrderedDict`) | `RETRIEVAL:v2` HMAC-SHA256 of `(LiteralQuery, VersionScope, TopK)` | `RetrievalCacheEntry` (`passage_ids` + scores) | Passage invalidation, LRU eviction |
+| **4. Embedding Cache** | In-memory `LRUCache` (`OrderedDict`) | `EMBEDDING:v2` SHA-256 of `(ModelName, LiteralText)` | `EmbeddingCacheEntry` (`list[float]`) | Model version bump, LRU eviction |
+| **5. Verified-Claim Cache**| In-memory `dict` | `(Entity, Attribute, Version)` | `VerifiedClaimEntry` (Claim + `passage_id` + `chunk_hash`) | Passage invalidation |
 
 ### Zero-LLM Deterministic Hit Validation:
-When Layer 1 or Layer 2 signals a match, it is **not** immediately returned. The Gatekeeper executes this deterministic verification:
-```python
-def validate_cache_hit(entry: CacheEntry, db_session) -> bool:
-    # 1. Verify guardrail and config versions match current runtime
-    if entry.guardrail_version != CURRENT_GUARDRAIL_VERSION:
-        return False
-    if entry.config_version != CURRENT_CONFIG_VERSION:
-        return False
-
-    # 2. Check each cited passage hash against live corpus state in Postgres
-    for citation in entry.citations:
-        current_hash = db_session.get_passage_hash(citation.passage_id)
-        if current_hash is None or current_hash != citation.chunk_hash:
-            # Document chunk has been modified or deleted! Evict cache.
-            return False
-            
-    return True
-```
+When Layer 1 or Layer 2 signals a match in `cache_gatekeeper_node`, it is **not** immediately returned. `validate_cache_hit()` (`src/evidenceflow/cache/validator.py`) checks `config_version`, `guardrail_version`, and every cited `chunk_hash` against live corpus records in `CompositeCorpusDatabase` (PostgreSQL `corpus_chunks` with Qdrant fallback), evicting stale entries deterministically with 0 LLM calls.
 
 ---
 
 ## 5. Standardized Abstention Protocol
 
-When the system cannot prove a claim from verified evidence, it must **never** hallucinate or provide unverified advice.
+When the system cannot verify a claim from grounded evidence, `abstention_node` (`src/evidenceflow/graph/nodes/abstention.py`) returns a standardized Markdown refusal and populates `is_abstained=True`, `abstention_code`, and `abstention_reason` on `EvidenceFlowState`.
 
-Standard Abstention Response Structure:
-```json
-{
-  "status": "ABSTAIN",
-  "reason_code": "INSUFFICIENT_EVIDENCE | CROSS_VERSION_CONFLICT | UNVERIFIED_CITATION | SCOPE_VIOLATION",
-  "message": "The documentation for PostgreSQL 16 does not contain verified evidence regarding the requested parameter.",
-  "attempted_scope": {
-    "version": "16",
-    "entities_detected": ["unknown_param"]
-  },
-  "retrieved_candidates": [
-    {"passage_id": "pg16_misc_12", "relevance_score": 0.42}
-  ],
-  "audit_trail_step_id": "step_894f2a"
-}
-```
+Active `abstention_code` values in the codebase include:
+- Input & Scope: `INJECTION`, `OUT_OF_SCOPE`, `UNSUPPORTED_VERSION`, `AMBIGUOUS_FOLLOWUP`
+- Retrieval: `MISSING_KEYWORD`, `VERSION_MISSING`, `LOW_SCORE`
+- Synthesis & Verification: `FAKE_CITATION`, `VALUE_MISMATCH`, `NO_SUBSTANTIVE_EVIDENCE`, `L2_REJECTED`, `ABSTAINED`

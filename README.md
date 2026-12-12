@@ -38,23 +38,44 @@ presence/binding checks, not a complete semantic-entailment judgment.
 User Query
    │
    ▼
-[input_guardrail] ──(Injections / Out-of-Scope)──► [abstention_node] ──► END
+[memory_resolver] (Optional Neo4j follow-up rewrite + pre-flight guard) ──► [abstention] ──► END
+   │
+   ▼
+[input_guardrail] ──(Injections / Unsupported Version / Out-of-Scope)──► [abstention] ──► END
    │ (Safe)
    ▼
-[planner_node]
-   │ (Sub-queries)
+[cache_gatekeeper] (Optional; in-memory 5-layer ScopedCacheManager + live DB SHA-256 check)
+   │ (Valid Hit ──► END)
+   ▼ (Miss / Disabled)
+[structured_router] (Optional ENABLE_STRUCTURED_FAST_PATH=true Postgres fact lookup ──► [verifier])
+   │ (RAG Path)
    ▼
-[retriever_node] ──(Dense + BM25 Hybrid RRF)──► (Low Score / Missing Keyword) ──► [abstention_node] ──► END
+[planner] (Deterministic version scope + parameter sub-queries)
+   │
+   ▼
+[retriever] (Qdrant Dense + Local BM25 RRF) ──(Low Score / Missing Keyword)──► [abstention] ──► END
    │ (Passages Retrieved)
    ▼
-[answer_writer_node] (Gemini Flash-Lite / Fail-Closed Deterministic Fallback)
-   │ (Draft Answer + Inline Citations)
+[contradiction_analyst] (Gemini / Deterministic cross-version diff)
+   │
    ▼
-[verifier_node] ──(L1 Hallucinated Citation / L1.5 Value Mismatch)──► [abstention_node] ──► END
+[answer_writer] (Gemini Flash-Lite / Fail-Closed Deterministic Fallback)
+   │ (Draft Answer + Inline [^chunk_id] Citations)
+   ▼
+[verifier] (Deterministic L1 Citation + L1.5 Typed Value Checks) ──(FAIL)──► [abstention] ──► END
    │ (PASS)
    ▼
-[END] (Answer Delivered + Turns & Step Ledger Persisted in PostgreSQL)
+[judge] (Selective L2 Arbitration on contested/multi-source claims) ──(REJECTED)──► [abstention] ──► END
+   │ (AFFIRMED / Bypassed)
+   ▼
+[END] (Answer Delivered + Sync Postgres Turn/Step/Claim Persistence + Neo4j Memory + In-Memory Cache)
 ```
+
+> [!NOTE]
+> **Current runtime boundaries:**
+> - **In-memory cache:** `ScopedCacheManager` currently stores all 5 cache layers (`L1_EXACT`, `L2_SEMANTIC`, `L3_RETRIEVAL`, `L4_EMBEDDING`, `L5_CLAIM`) in process-local Python memory (`OrderedDict` / `list` / `dict`), so cached entries reset on restart. Cited passage hashes are validated against PostgreSQL/Qdrant.
+> - **CLI & MCP interfaces:** Queries run via the Python CLI (`evidenceflow.graph.workflow`) or FastMCP servers (`corpus-mcp`, `memory-cache-mcp`, `external-metadata-mcp`); there is no HTTP/REST API server yet.
+> - **Docker Compose scope:** `docker compose up -d` starts the three backing databases (PostgreSQL, Qdrant, Neo4j); migrations, corpus indexing, and Python commands run on the host.
 
 ---
 

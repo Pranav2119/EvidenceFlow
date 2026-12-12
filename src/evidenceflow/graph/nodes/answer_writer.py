@@ -500,12 +500,24 @@ def answer_writer_node(state: EvidenceFlowState) -> Dict[str, Any]:
     # D3-4: strongly-typed Citation objects
     citations = extract_citations(draft_answer, passages)
 
+    llm_attempted = is_valid_gemini_key(settings.GEMINI_API_KEY)
+    llm_status = "ok" if (llm_attempted and synthesis_mode == "llm") else ("error" if llm_attempted else "skipped")
+    usage_source = (
+        ("provider" if token_usage else "unknown")
+        if llm_attempted
+        else "none"
+    )
     audit_entry = {
         "node": "answer_writer",
         "action": "answer_drafted",
         "citations_count": len(citations),
         "is_abstained": is_abstained,
         "synthesis_mode": synthesis_mode,
+        "provider": "google" if llm_attempted else "none",
+        "model": settings.GEMINI_MODEL if llm_attempted else "deterministic",
+        "usage_source": usage_source,
+        "retry_count": max(0, attempts_count - 1) if llm_attempted else 0,
+        "llm_status": llm_status,
         "gemini_pure_api_latency_ms": round(pure_api_latency_ms, 3) if pure_api_latency_ms is not None else None,
         "gemini_attempts": attempts_count if synthesis_mode == "llm" else None,
         "gemini_sleep_duration_ms": round(total_sleep_ms, 3) if synthesis_mode == "llm" else 0.0,

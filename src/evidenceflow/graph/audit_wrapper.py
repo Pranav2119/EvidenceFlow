@@ -9,6 +9,7 @@ import time
 import uuid
 from typing import Any, Callable, Dict, List, Optional
 from evidenceflow.state import EvidenceFlowState
+from evidenceflow.observability.metrics import timed
 from evidenceflow.storage.ledger import record_step, record_claim, get_next_step_number
 from evidenceflow.graph.nodes.verifier import extract_claimed_values, split_answer_into_citation_statements
 
@@ -34,12 +35,19 @@ def audit_node_wrapper(
 
         # Minimum monotonic step floor from in-flight graph state; exact DB step is allocated atomically in record_step
         state_steps = len(getattr(state, "audit_trail", [])) + 1
+        stage_timing: Dict[str, Any] = {}
 
-        # Execute the underlying node function
+        def _record_stage(stage: str, st: str, elapsed_ms: float) -> None:
+            stage_timing["stage"] = stage
+            stage_timing["status"] = st
+            stage_timing["latency_ms"] = round(elapsed_ms, 3)
+
+        # Execute the underlying node function with monotonic timing
         try:
-            result = node_fn(state)
+            with timed(node_name, _record_stage):
+                result = node_fn(state)
         except Exception as e:
-            latency_ms = (time.perf_counter() - t0) * 1000.0
+            latency_ms = float(stage_timing.get("latency_ms", (time.perf_counter() - t0) * 1000.0))
             try:
                 record_step(
                     turn_id=turn_id,
@@ -57,7 +65,15 @@ def audit_node_wrapper(
                 logger.error("Failed to write error step to ledger: %s", db_err)
             raise e
 
-        latency_ms = (time.perf_counter() - t0) * 1000.0
+        latency_ms = float(stage_timing.get("latency_ms", (time.perf_counter() - t0) * 1000.0))
+        new_audit = result.get("audit_trail")
+        if (
+            isinstance(new_audit, list)
+            and len(new_audit) >= state_steps
+            and isinstance(new_audit[-1], dict)
+            and "latency_ms" not in new_audit[-1]
+        ):
+            new_audit[-1]["latency_ms"] = round(latency_ms, 3)
 
         # Determine status and categorical abstention code
         is_abstained = result.get("is_abstained", getattr(state, "is_abstained", False))
