@@ -368,3 +368,33 @@ def test_open_circuit_breaker_bypasses_gemini_in_all_nodes(monkeypatch):
 
         # Still only the 2 initial calls — zero extra calls while open
         assert mock_client.models.generate_content.call_count == 2
+
+
+def test_full_pipeline_returns_correct_answer_on_gemini_503(monkeypatch):
+    """Simulates a Gemini 503 outage and verifies the full pipeline still returns a grounded correct answer."""
+    from evidenceflow.graph.workflow import run_pipeline
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "AIzaSyFakeKeyFor503PipelineTest123")
+    monkeypatch.setattr(settings, "LLM_MAX_RETRIES", 1)
+    monkeypatch.setattr(settings, "LLM_RETRY_BACKOFF_SECONDS", 0.0)
+
+    mock_client = MagicMock()
+    mock_client.models.generate_content.side_effect = httpx.HTTPError("503 UNAVAILABLE")
+
+    with patch("evidenceflow.graph.nodes.answer_writer._get_writer_client", return_value=mock_client):
+        state = run_pipeline(
+            query="What is the default of shared_buffers in Postgres 16?",
+            version="16",
+            enable_cache=False,
+            enable_memory=False,
+        )
+
+    assert state.is_abstained is False
+    assert state.l1_passed is True
+    assert "128" in state.draft_answer
+    assert any(c.is_verified for c in state.citations)
+    aw_entry = next(e for e in state.audit_trail if e.get("node") == "answer_writer")
+    assert aw_entry["synthesis_mode"] == "fallback"
+    assert aw_entry["retry_count"] == 1
+    assert aw_entry["llm_status"] == "error"
