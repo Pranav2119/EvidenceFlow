@@ -5,11 +5,14 @@ and cross-version invalidation mechanisms.
 """
 
 from collections import OrderedDict
+import logging
 import re
 import threading
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 import numpy as np
+
+logger = logging.getLogger(__name__)
 
 from evidenceflow.cache.key_generator import (
     generate_claim_key,
@@ -28,6 +31,13 @@ from evidenceflow.cache.models import (
     SemanticCacheEntry,
     VerifiedClaimEntry,
 )
+from evidenceflow.cache.redis_stores import (
+    RedisHashDict,
+    RedisLRUStore,
+    RedisSemanticList,
+    create_redis_client,
+)
+from evidenceflow.config import get_settings
 
 
 def _extract_semantic_guard_tokens(text: str) -> Tuple[set[str], set[str]]:
@@ -101,6 +111,11 @@ class ScopedCacheManager:
         default_config_version: str = "v1.0",
         default_guardrail_version: str = "v1.0",
         secret_salt: str = "evidenceflow-salt",
+        redis_client: Optional[Any] = None,
+        redis_url: Optional[str] = None,
+        key_prefix: Optional[str] = None,
+        use_redis: Optional[bool] = None,
+        require_redis: bool = False,
     ):
         self._lock = threading.RLock()
         self.semantic_threshold = semantic_threshold
@@ -108,18 +123,31 @@ class ScopedCacheManager:
         self.default_guardrail_version = default_guardrail_version
         self.secret_salt = secret_salt
 
-        # In-memory stores
-        self._l1_exact = LRUCache(maxsize=max_exact_entries)
-        # L2 is a plain list (FIFO eviction via pop(0), not LRU).
-        # LRU promotion on every cosine-search read is O(N) list rebuild; FIFO is
-        # acceptable here because semantic entries are generally short-lived and the
-        # threshold (0.96) already prevents stale semantic matches from serving.
-        # Future: replace with an OrderedDict keyed by entry.id for true LRU.
-        self._l2_semantic: List[SemanticCacheEntry] = []
+        settings = get_settings()
+        redis_enabled = bool(getattr(settings, "REDIS_ENABLED", True)) if use_redis is None else bool(use_redis)
+        self.key_prefix = key_prefix or getattr(settings, "REDIS_CACHE_PREFIX", "evidenceflow:cache")
+
+        client = redis_client
+        if client is None and redis_enabled:
+            client = create_redis_client(redis_url=redis_url, require_redis=require_redis)
+
+        self._redis_client = client
         self._l2_max_size = max_semantic_entries
-        self._l3_retrieval = LRUCache(maxsize=max_retrieval_entries)
-        self._l4_embedding = LRUCache(maxsize=max_embedding_entries)
-        self._l5_claim: Dict[str, VerifiedClaimEntry] = {}
+
+        if client is not None:
+            self.backend = "redis"
+            self._l1_exact: Any = RedisLRUStore(client, self.key_prefix, "l1_exact", ExactCacheEntry, maxsize=max_exact_entries)
+            self._l2_semantic: Any = RedisSemanticList(client, self.key_prefix, SemanticCacheEntry, maxsize=max_semantic_entries)
+            self._l3_retrieval: Any = RedisLRUStore(client, self.key_prefix, "l3_retrieval", RetrievalCacheEntry, maxsize=max_retrieval_entries)
+            self._l4_embedding: Any = RedisLRUStore(client, self.key_prefix, "l4_embedding", EmbeddingCacheEntry, maxsize=max_embedding_entries)
+            self._l5_claim: Any = RedisHashDict(client, self.key_prefix, "l5_claim", VerifiedClaimEntry)
+        else:
+            self.backend = "memory"
+            self._l1_exact = LRUCache(maxsize=max_exact_entries)
+            self._l2_semantic = []
+            self._l3_retrieval = LRUCache(maxsize=max_retrieval_entries)
+            self._l4_embedding = LRUCache(maxsize=max_embedding_entries)
+            self._l5_claim = {}
 
         # Telemetry stats
         self.stats = {
@@ -221,12 +249,16 @@ class ScopedCacheManager:
         )
 
         with self._lock:
-            entry: Optional[ExactCacheEntry] = self._l1_exact.get_and_touch(key)
-            if entry is not None:
-                entry.hit_count += 1
-                entry.last_accessed = time.time()
-                self.stats["l1_exact"]["hits"] += 1
-                return entry
+            try:
+                entry: Optional[ExactCacheEntry] = self._l1_exact.get_and_touch(key)
+                if entry is not None:
+                    entry.hit_count += 1
+                    entry.last_accessed = time.time()
+                    self._l1_exact.put(key, entry)
+                    self.stats["l1_exact"]["hits"] += 1
+                    return entry
+            except Exception as exc:
+                logger.warning("Cache L1 lookup degraded (%s); treating as cache miss.", exc)
             self.stats["l1_exact"]["misses"] += 1
             return None
 
@@ -274,7 +306,10 @@ class ScopedCacheManager:
         )
 
         with self._lock:
-            self._l1_exact.put(key, entry)
+            try:
+                self._l1_exact.put(key, entry)
+            except Exception as exc:
+                logger.warning("Cache L1 write failed (%s); continuing without caching.", exc)
 
         return entry
 
@@ -318,32 +353,37 @@ class ScopedCacheManager:
         best_score = -1.0
 
         with self._lock:
-            for entry in self._l2_semantic:
-                # 1. Metadata filter: Version scope must match exactly
-                entry_versions = set(entry.target_versions)
-                if v_filter != entry_versions:
-                    continue
-                # 2. Config & guardrail filter: Must match runtime
-                if entry.config_version != cfg_v or entry.guardrail_version != grd_v:
-                    continue
-                # 3. Intent filter
-                if entry.intent != intent:
-                    continue
-                # 4. Identifier & numeric guard when query text is provided
-                if query is not None and not _semantic_query_compatible(query, entry.query):
-                    continue
+            try:
+                for entry in self._l2_semantic:
+                    # 1. Metadata filter: Version scope must match exactly
+                    entry_versions = set(entry.target_versions)
+                    if v_filter != entry_versions:
+                        continue
+                    # 2. Config & guardrail filter: Must match runtime
+                    if entry.config_version != cfg_v or entry.guardrail_version != grd_v:
+                        continue
+                    # 3. Intent filter
+                    if entry.intent != intent:
+                        continue
+                    # 4. Identifier & numeric guard when query text is provided
+                    if query is not None and not _semantic_query_compatible(query, entry.query):
+                        continue
 
-                # 4. Vector cosine similarity
-                score = _cosine_similarity(query_embedding, entry.embedding)
-                if score > best_score:
-                    best_score = score
-                    best_entry = entry
+                    # 4. Vector cosine similarity
+                    score = _cosine_similarity(query_embedding, entry.embedding)
+                    if score > best_score:
+                        best_score = score
+                        best_entry = entry
 
-            if best_entry is not None and best_score >= cutoff:
-                best_entry.hit_count += 1
-                best_entry.last_accessed = time.time()
-                self.stats["l2_semantic"]["hits"] += 1
-                return (best_entry, best_score)
+                if best_entry is not None and best_score >= cutoff:
+                    best_entry.hit_count += 1
+                    best_entry.last_accessed = time.time()
+                    if hasattr(self._l2_semantic, "update"):
+                        self._l2_semantic.update(best_entry)
+                    self.stats["l2_semantic"]["hits"] += 1
+                    return (best_entry, best_score)
+            except Exception as exc:
+                logger.warning("Cache L2 lookup degraded (%s); treating as cache miss.", exc)
 
             self.stats["l2_semantic"]["misses"] += 1
             return None
@@ -385,10 +425,13 @@ class ScopedCacheManager:
         )
 
         with self._lock:
-            self._l2_semantic.append(entry)
-            # Evict oldest if beyond capacity
-            if len(self._l2_semantic) > self._l2_max_size:
-                self._l2_semantic.pop(0)
+            try:
+                self._l2_semantic.append(entry)
+                # Evict oldest if beyond capacity (RedisSemanticList handles this internally)
+                if isinstance(self._l2_semantic, list) and len(self._l2_semantic) > self._l2_max_size:
+                    self._l2_semantic.pop(0)
+            except Exception as exc:
+                logger.warning("Cache L2 write failed (%s); continuing without caching.", exc)
 
         return entry
 
@@ -411,11 +454,15 @@ class ScopedCacheManager:
         )
 
         with self._lock:
-            entry: Optional[RetrievalCacheEntry] = self._l3_retrieval.get_and_touch(key)
-            if entry is not None:
-                entry.hit_count += 1
-                self.stats["l3_retrieval"]["hits"] += 1
-                return entry
+            try:
+                entry: Optional[RetrievalCacheEntry] = self._l3_retrieval.get_and_touch(key)
+                if entry is not None:
+                    entry.hit_count += 1
+                    self._l3_retrieval.put(key, entry)
+                    self.stats["l3_retrieval"]["hits"] += 1
+                    return entry
+            except Exception as exc:
+                logger.warning("Cache L3 lookup degraded (%s); treating as cache miss.", exc)
             self.stats["l3_retrieval"]["misses"] += 1
             return None
 
@@ -452,7 +499,10 @@ class ScopedCacheManager:
         )
 
         with self._lock:
-            self._l3_retrieval.put(key, entry)
+            try:
+                self._l3_retrieval.put(key, entry)
+            except Exception as exc:
+                logger.warning("Cache L3 write failed (%s); continuing without caching.", exc)
 
         return entry
 
@@ -469,11 +519,15 @@ class ScopedCacheManager:
         key = generate_embedding_key(text=text, model_name=model_name)
 
         with self._lock:
-            entry: Optional[EmbeddingCacheEntry] = self._l4_embedding.get_and_touch(key)
-            if entry is not None:
-                entry.hit_count += 1
-                self.stats["l4_embedding"]["hits"] += 1
-                return entry.embedding
+            try:
+                entry: Optional[EmbeddingCacheEntry] = self._l4_embedding.get_and_touch(key)
+                if entry is not None:
+                    entry.hit_count += 1
+                    self._l4_embedding.put(key, entry)
+                    self.stats["l4_embedding"]["hits"] += 1
+                    return entry.embedding
+            except Exception as exc:
+                logger.warning("Cache L4 lookup degraded (%s); treating as cache miss.", exc)
             self.stats["l4_embedding"]["misses"] += 1
             return None
 
@@ -495,7 +549,10 @@ class ScopedCacheManager:
         )
 
         with self._lock:
-            self._l4_embedding.put(key, entry)
+            try:
+                self._l4_embedding.put(key, entry)
+            except Exception as exc:
+                logger.warning("Cache L4 write failed (%s); continuing without caching.", exc)
 
         return entry
 
@@ -513,11 +570,15 @@ class ScopedCacheManager:
         key = generate_claim_key(entity=entity, attribute=attribute, version=version)
 
         with self._lock:
-            entry = self._l5_claim.get(key)
-            if entry is not None:
-                entry.hit_count += 1
-                self.stats["l5_claim"]["hits"] += 1
-                return entry
+            try:
+                entry = self._l5_claim.get(key)
+                if entry is not None:
+                    entry.hit_count += 1
+                    self._l5_claim[key] = entry
+                    self.stats["l5_claim"]["hits"] += 1
+                    return entry
+            except Exception as exc:
+                logger.warning("Cache L5 lookup degraded (%s); treating as cache miss.", exc)
             self.stats["l5_claim"]["misses"] += 1
             return None
 
@@ -544,7 +605,10 @@ class ScopedCacheManager:
         )
 
         with self._lock:
-            self._l5_claim[key] = entry
+            try:
+                self._l5_claim[key] = entry
+            except Exception as exc:
+                logger.warning("Cache L5 write failed (%s); continuing without caching.", exc)
 
         return entry
 
@@ -571,12 +635,15 @@ class ScopedCacheManager:
                 evicted += 1
 
             # 2. Invalidate L2
-            original_l2_len = len(self._l2_semantic)
-            self._l2_semantic = [
-                entry for entry in self._l2_semantic
-                if v_str not in entry.target_versions
-            ]
-            evicted += (original_l2_len - len(self._l2_semantic))
+            if hasattr(self._l2_semantic, "remove_matching"):
+                evicted += self._l2_semantic.remove_matching(lambda entry: v_str in entry.target_versions)
+            else:
+                original_l2_len = len(self._l2_semantic)
+                self._l2_semantic = [
+                    entry for entry in self._l2_semantic
+                    if v_str not in entry.target_versions
+                ]
+                evicted += (original_l2_len - len(self._l2_semantic))
 
             # 3. Invalidate L3
             l3_keys_to_del = [
@@ -618,12 +685,17 @@ class ScopedCacheManager:
                 evicted += 1
 
             # Invalidate L2 entries citing this passage
-            orig_len = len(self._l2_semantic)
-            self._l2_semantic = [
-                entry for entry in self._l2_semantic
-                if not any(c.passage_id == passage_id for c in entry.citations)
-            ]
-            evicted += (orig_len - len(self._l2_semantic))
+            if hasattr(self._l2_semantic, "remove_matching"):
+                evicted += self._l2_semantic.remove_matching(
+                    lambda entry: any(c.passage_id == passage_id for c in entry.citations)
+                )
+            else:
+                orig_len = len(self._l2_semantic)
+                self._l2_semantic = [
+                    entry for entry in self._l2_semantic
+                    if not any(c.passage_id == passage_id for c in entry.citations)
+                ]
+                evicted += (orig_len - len(self._l2_semantic))
 
             # Invalidate L3 entries whose passage_ids list contains this passage.
             # L3 caches retrieval results as lists of passage IDs — if a corpus
@@ -652,22 +724,31 @@ class ScopedCacheManager:
     def clear_all(self) -> None:
         """Clears all 5 cache layers."""
         with self._lock:
-            self._l1_exact.clear()
-            self._l2_semantic.clear()
-            self._l3_retrieval.clear()
-            self._l4_embedding.clear()
-            self._l5_claim.clear()
+            for store in (self._l1_exact, self._l2_semantic, self._l3_retrieval, self._l4_embedding, self._l5_claim):
+                try:
+                    store.clear()
+                except Exception as exc:
+                    logger.warning("Cache clear failed (%s).", exc)
 
     def get_stats(self) -> Dict[str, Any]:
         """Returns deep telemetry counters and current sizing."""
         with self._lock:
-            return {
-                "sizes": {
-                    "l1_exact": len(self._l1_exact),
-                    "l2_semantic": len(self._l2_semantic),
-                    "l3_retrieval": len(self._l3_retrieval),
-                    "l4_embedding": len(self._l4_embedding),
-                    "l5_claim": len(self._l5_claim),
-                },
-                "telemetry": dict(self.stats),
-            }
+            try:
+                return {
+                    "backend": self.backend,
+                    "sizes": {
+                        "l1_exact": len(self._l1_exact),
+                        "l2_semantic": len(self._l2_semantic),
+                        "l3_retrieval": len(self._l3_retrieval),
+                        "l4_embedding": len(self._l4_embedding),
+                        "l5_claim": len(self._l5_claim),
+                    },
+                    "telemetry": dict(self.stats),
+                }
+            except Exception as exc:
+                logger.warning("Cache stats read failed (%s); reporting degraded backend.", exc)
+                return {
+                    "backend": f"{self.backend}_unavailable",
+                    "sizes": {"l1_exact": 0, "l2_semantic": 0, "l3_retrieval": 0, "l4_embedding": 0, "l5_claim": 0},
+                    "telemetry": dict(self.stats),
+                }

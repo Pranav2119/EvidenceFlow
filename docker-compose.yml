@@ -57,6 +57,32 @@ services:
     networks:
       - evidenceflow-net
 
+  redis:
+    image: redis:7-alpine
+    container_name: evidenceflow-redis
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --maxmemory
+      - 256mb
+      - --maxmemory-policy
+      - allkeys-lru
+      - --requirepass
+      - ${REDIS_PASSWORD:-evidenceflow_redis_secret}
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a ${REDIS_PASSWORD:-evidenceflow_redis_secret} ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - evidenceflow-net
+
 volumes:
   postgres_data:
     name: evidenceflow_postgres_data
@@ -64,6 +90,8 @@ volumes:
     name: evidenceflow_qdrant_data
   neo4j_data:
     name: evidenceflow_neo4j_data
+  redis_data:
+    name: evidenceflow_redis_data
 
 networks:
   evidenceflow-net:
