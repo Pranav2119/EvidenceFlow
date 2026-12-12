@@ -15,6 +15,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from evidenceflow.config import get_settings
+from evidenceflow.llm_resilience import create_gemini_client, invoke_gemini_with_resilience
 from evidenceflow.memory.graph_client import record_passage_relationship
 from evidenceflow.state import EvidenceFlowState, extract_gemini_token_usage
 
@@ -27,8 +28,9 @@ _gemini_contradiction_client = None
 def _get_contradiction_client(api_key: str):
     global _gemini_contradiction_client
     if _gemini_contradiction_client is None:
-        from google import genai
-        _gemini_contradiction_client = genai.Client(api_key=api_key)
+        settings = get_settings()
+        timeout_s = float(getattr(settings, "LLM_TIMEOUT_SECONDS", 30.0))
+        _gemini_contradiction_client = create_gemini_client(api_key=api_key, timeout_seconds=timeout_s)
     return _gemini_contradiction_client
 
 
@@ -160,10 +162,14 @@ def analyze_with_llm(
     query: str,
     passages: List[Dict[str, Any]],
     api_key: str,
+    telemetry: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """
-    Invokes Gemini with strict structured prompt to perform deep semantic contradiction/supersedes analysis.
+    Invokes Gemini with strict structured prompt, timeout, retries/backoff, and circuit breaker
+    to perform semantic contradiction/supersedes analysis.
     """
+    settings = get_settings()
+    model_name = getattr(settings, "GEMINI_MODEL", "gemini-2.5-flash")
     client = _get_contradiction_client(api_key)
     passages_text = []
     for p in passages:
@@ -195,12 +201,29 @@ def analyze_with_llm(
     )
 
     try:
-        settings = get_settings()
-        model_name = getattr(settings, "GEMINI_MODEL", "gemini-2.5-flash")
-        resp = client.models.generate_content(
+        llm_res = invoke_gemini_with_resilience(
+            client=client,
             model=model_name,
             contents=prompt,
+            settings=settings,
         )
+        if telemetry is not None:
+            telemetry.update({
+                "retry_count": llm_res.retry_count,
+                "attempts": llm_res.attempts,
+                "circuit_open": llm_res.circuit_open,
+                "pure_api_latency_ms": llm_res.pure_api_latency_ms if llm_res.attempts > 0 else None,
+                "sleep_duration_ms": llm_res.sleep_duration_ms,
+                "error": llm_res.error,
+            })
+        if not llm_res.ok or not llm_res.response:
+            if llm_res.circuit_open:
+                logger.warning("ContradictionAnalyst: Gemini circuit breaker OPEN, using deterministic fallback.")
+            else:
+                logger.warning("LLM contradiction analysis failed (%s), using deterministic fallback.", llm_res.error)
+            return None
+
+        resp = llm_res.response
         txt = resp.text.strip()
         txt = re.sub(r"^```(?:json)?\s*", "", txt)
         txt = re.sub(r"\s*```$", "", txt)
@@ -256,12 +279,13 @@ def contradiction_analyst_node(state: EvidenceFlowState) -> Dict[str, Any]:
     llm_attempted = False
     llm_status = "skipped"
     usage_source = "none"
+    llm_telemetry: Dict[str, Any] = {}
 
     # If comparative query or multi-version retrieved evidence, run analysis
     if has_multi_versions or is_comparative_query:
         if api_key and len(api_key) > 15 and "placeholder" not in api_key.lower():
             llm_attempted = True
-            llm_result = analyze_with_llm(query, passages, api_key)
+            llm_result = analyze_with_llm(query, passages, api_key, telemetry=llm_telemetry)
             if llm_result:
                 llm_status = "ok"
                 token_usage = llm_result.pop("_token_usage", {}) or {}
@@ -269,6 +293,9 @@ def contradiction_analyst_node(state: EvidenceFlowState) -> Dict[str, Any]:
                 rel_type = llm_result.get("relationship_type", "NO_CONTRADICTION")
                 contradiction_detected = rel_type in {"SUPERSEDES", "CONTRADICTS"} or bool(llm_result.get("contradiction_detected", False))
                 details = llm_result
+            elif llm_telemetry.get("circuit_open"):
+                llm_status = "circuit_open"
+                usage_source = "none"
             else:
                 llm_status = "error"
                 usage_source = "unknown"
@@ -301,17 +328,22 @@ def contradiction_analyst_node(state: EvidenceFlowState) -> Dict[str, Any]:
             except Exception as e:
                 logger.warning("Failed to record passage relationship in Neo4j: %s", e)
 
+    circuit_open = bool(llm_telemetry.get("circuit_open", False))
+    used_live_llm = llm_attempted and not circuit_open
     audit_entry = {
         "node": "contradiction_analyst",
         "action": "contradiction_analyzed",
         "contradiction_detected": contradiction_detected,
         "relationship_type": rel_type,
         "latency_ms": elapsed_ms,
-        "provider": "google" if llm_attempted else "none",
-        "model": model_name if llm_attempted else "deterministic",
+        "provider": "google" if used_live_llm else "none",
+        "model": model_name if used_live_llm else "deterministic",
         "usage_source": usage_source,
-        "retry_count": 0,
+        "retry_count": int(llm_telemetry.get("retry_count", 0) or 0),
         "llm_status": llm_status,
+        "circuit_breaker_open": circuit_open,
+        "gemini_pure_api_latency_ms": llm_telemetry.get("pure_api_latency_ms"),
+        "gemini_sleep_duration_ms": llm_telemetry.get("sleep_duration_ms", 0.0),
         "details": details,
         **token_usage,
     }
