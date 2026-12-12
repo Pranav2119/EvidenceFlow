@@ -144,6 +144,40 @@ class Settings(BaseSettings):
         description="Neo4j password",
     )
 
+    # --- Redis Settings (Scoped Cache & API Rate Limiting) ---
+    REDIS_URL: str = Field(
+        default="redis://localhost:6379/0",
+        description="Redis connection URL for ScopedCacheManager and FastAPI rate limiting",
+    )
+    REDIS_CACHE_PREFIX: str = Field(
+        default="evidenceflow:cache",
+        description="Key prefix used in Redis for ScopedCacheManager",
+    )
+    REDIS_ENABLED: bool = Field(
+        default=True,
+        description="Enable Redis backing for ScopedCacheManager and API rate limiting",
+    )
+
+    # --- FastAPI Authentication & Rate Limiting Settings ---
+    API_KEY: str = Field(
+        default="",
+        description="Single API key for FastAPI authentication when API_KEYS_JSON is unset",
+    )
+    API_KEYS_JSON: str = Field(
+        default="",
+        description="JSON map of API key -> {user_id, roles} for per-user FastAPI auth and rate limiting",
+    )
+    API_RATE_LIMIT_REQUESTS: int = Field(
+        default=60,
+        ge=1,
+        description="Max API requests permitted per user within API_RATE_LIMIT_WINDOW_SECONDS",
+    )
+    API_RATE_LIMIT_WINDOW_SECONDS: int = Field(
+        default=60,
+        ge=1,
+        description="Sliding-window duration in seconds for FastAPI per-user rate limiting",
+    )
+
     # --- Application Runtime Settings ---
     APP_ENV: str = Field(
         default="development",

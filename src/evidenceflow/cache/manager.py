@@ -28,6 +28,13 @@ from evidenceflow.cache.models import (
     SemanticCacheEntry,
     VerifiedClaimEntry,
 )
+from evidenceflow.cache.redis_stores import (
+    RedisHashDict,
+    RedisLRUStore,
+    RedisSemanticList,
+    create_redis_client,
+)
+from evidenceflow.config import get_settings
 
 
 def _extract_semantic_guard_tokens(text: str) -> Tuple[set[str], set[str]]:
@@ -101,6 +108,11 @@ class ScopedCacheManager:
         default_config_version: str = "v1.0",
         default_guardrail_version: str = "v1.0",
         secret_salt: str = "evidenceflow-salt",
+        redis_client: Optional[Any] = None,
+        redis_url: Optional[str] = None,
+        key_prefix: Optional[str] = None,
+        use_redis: Optional[bool] = None,
+        require_redis: bool = False,
     ):
         self._lock = threading.RLock()
         self.semantic_threshold = semantic_threshold
@@ -108,18 +120,31 @@ class ScopedCacheManager:
         self.default_guardrail_version = default_guardrail_version
         self.secret_salt = secret_salt
 
-        # In-memory stores
-        self._l1_exact = LRUCache(maxsize=max_exact_entries)
-        # L2 is a plain list (FIFO eviction via pop(0), not LRU).
-        # LRU promotion on every cosine-search read is O(N) list rebuild; FIFO is
-        # acceptable here because semantic entries are generally short-lived and the
-        # threshold (0.96) already prevents stale semantic matches from serving.
-        # Future: replace with an OrderedDict keyed by entry.id for true LRU.
-        self._l2_semantic: List[SemanticCacheEntry] = []
+        settings = get_settings()
+        redis_enabled = bool(getattr(settings, "REDIS_ENABLED", True)) if use_redis is None else bool(use_redis)
+        self.key_prefix = key_prefix or getattr(settings, "REDIS_CACHE_PREFIX", "evidenceflow:cache")
+
+        client = redis_client
+        if client is None and redis_enabled:
+            client = create_redis_client(redis_url=redis_url, require_redis=require_redis)
+
+        self._redis_client = client
         self._l2_max_size = max_semantic_entries
-        self._l3_retrieval = LRUCache(maxsize=max_retrieval_entries)
-        self._l4_embedding = LRUCache(maxsize=max_embedding_entries)
-        self._l5_claim: Dict[str, VerifiedClaimEntry] = {}
+
+        if client is not None:
+            self.backend = "redis"
+            self._l1_exact: Any = RedisLRUStore(client, self.key_prefix, "l1_exact", ExactCacheEntry, maxsize=max_exact_entries)
+            self._l2_semantic: Any = RedisSemanticList(client, self.key_prefix, SemanticCacheEntry, maxsize=max_semantic_entries)
+            self._l3_retrieval: Any = RedisLRUStore(client, self.key_prefix, "l3_retrieval", RetrievalCacheEntry, maxsize=max_retrieval_entries)
+            self._l4_embedding: Any = RedisLRUStore(client, self.key_prefix, "l4_embedding", EmbeddingCacheEntry, maxsize=max_embedding_entries)
+            self._l5_claim: Any = RedisHashDict(client, self.key_prefix, "l5_claim", VerifiedClaimEntry)
+        else:
+            self.backend = "memory"
+            self._l1_exact = LRUCache(maxsize=max_exact_entries)
+            self._l2_semantic = []
+            self._l3_retrieval = LRUCache(maxsize=max_retrieval_entries)
+            self._l4_embedding = LRUCache(maxsize=max_embedding_entries)
+            self._l5_claim = {}
 
         # Telemetry stats
         self.stats = {
@@ -225,6 +250,7 @@ class ScopedCacheManager:
             if entry is not None:
                 entry.hit_count += 1
                 entry.last_accessed = time.time()
+                self._l1_exact.put(key, entry)
                 self.stats["l1_exact"]["hits"] += 1
                 return entry
             self.stats["l1_exact"]["misses"] += 1
@@ -342,6 +368,8 @@ class ScopedCacheManager:
             if best_entry is not None and best_score >= cutoff:
                 best_entry.hit_count += 1
                 best_entry.last_accessed = time.time()
+                if hasattr(self._l2_semantic, "update"):
+                    self._l2_semantic.update(best_entry)
                 self.stats["l2_semantic"]["hits"] += 1
                 return (best_entry, best_score)
 
@@ -386,8 +414,8 @@ class ScopedCacheManager:
 
         with self._lock:
             self._l2_semantic.append(entry)
-            # Evict oldest if beyond capacity
-            if len(self._l2_semantic) > self._l2_max_size:
+            # Evict oldest if beyond capacity (RedisSemanticList handles this internally)
+            if isinstance(self._l2_semantic, list) and len(self._l2_semantic) > self._l2_max_size:
                 self._l2_semantic.pop(0)
 
         return entry
@@ -414,6 +442,7 @@ class ScopedCacheManager:
             entry: Optional[RetrievalCacheEntry] = self._l3_retrieval.get_and_touch(key)
             if entry is not None:
                 entry.hit_count += 1
+                self._l3_retrieval.put(key, entry)
                 self.stats["l3_retrieval"]["hits"] += 1
                 return entry
             self.stats["l3_retrieval"]["misses"] += 1
@@ -472,6 +501,7 @@ class ScopedCacheManager:
             entry: Optional[EmbeddingCacheEntry] = self._l4_embedding.get_and_touch(key)
             if entry is not None:
                 entry.hit_count += 1
+                self._l4_embedding.put(key, entry)
                 self.stats["l4_embedding"]["hits"] += 1
                 return entry.embedding
             self.stats["l4_embedding"]["misses"] += 1
@@ -516,6 +546,7 @@ class ScopedCacheManager:
             entry = self._l5_claim.get(key)
             if entry is not None:
                 entry.hit_count += 1
+                self._l5_claim[key] = entry
                 self.stats["l5_claim"]["hits"] += 1
                 return entry
             self.stats["l5_claim"]["misses"] += 1
@@ -571,12 +602,15 @@ class ScopedCacheManager:
                 evicted += 1
 
             # 2. Invalidate L2
-            original_l2_len = len(self._l2_semantic)
-            self._l2_semantic = [
-                entry for entry in self._l2_semantic
-                if v_str not in entry.target_versions
-            ]
-            evicted += (original_l2_len - len(self._l2_semantic))
+            if hasattr(self._l2_semantic, "remove_matching"):
+                evicted += self._l2_semantic.remove_matching(lambda entry: v_str in entry.target_versions)
+            else:
+                original_l2_len = len(self._l2_semantic)
+                self._l2_semantic = [
+                    entry for entry in self._l2_semantic
+                    if v_str not in entry.target_versions
+                ]
+                evicted += (original_l2_len - len(self._l2_semantic))
 
             # 3. Invalidate L3
             l3_keys_to_del = [
@@ -618,12 +652,17 @@ class ScopedCacheManager:
                 evicted += 1
 
             # Invalidate L2 entries citing this passage
-            orig_len = len(self._l2_semantic)
-            self._l2_semantic = [
-                entry for entry in self._l2_semantic
-                if not any(c.passage_id == passage_id for c in entry.citations)
-            ]
-            evicted += (orig_len - len(self._l2_semantic))
+            if hasattr(self._l2_semantic, "remove_matching"):
+                evicted += self._l2_semantic.remove_matching(
+                    lambda entry: any(c.passage_id == passage_id for c in entry.citations)
+                )
+            else:
+                orig_len = len(self._l2_semantic)
+                self._l2_semantic = [
+                    entry for entry in self._l2_semantic
+                    if not any(c.passage_id == passage_id for c in entry.citations)
+                ]
+                evicted += (orig_len - len(self._l2_semantic))
 
             # Invalidate L3 entries whose passage_ids list contains this passage.
             # L3 caches retrieval results as lists of passage IDs — if a corpus
@@ -662,6 +701,7 @@ class ScopedCacheManager:
         """Returns deep telemetry counters and current sizing."""
         with self._lock:
             return {
+                "backend": self.backend,
                 "sizes": {
                     "l1_exact": len(self._l1_exact),
                     "l2_semantic": len(self._l2_semantic),
