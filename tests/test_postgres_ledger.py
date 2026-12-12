@@ -236,11 +236,15 @@ def test_process_restart_persistence_and_thread_isolation():
 
 # --- 3. Test Step Ledger & Claim Audit Details Recording ---
 
-def test_step_ledger_and_claim_audit_records():
+def test_step_ledger_and_claim_audit_records(monkeypatch):
     """
     Day 5 Req 4 & 5: Ensure node transitions are logged to step_ledger with latency,
     status, decided_by, and claims are logged to claim_audit with chunk hashes.
+    Forces offline deterministic mode so the test never depends on live Gemini phrasing.
     """
+    from evidenceflow.config import get_settings
+    monkeypatch.setattr(get_settings(), "GEMINI_API_KEY", "")
+
     thread_id = f"test-audit-ledger-{uuid.uuid4().hex[:6]}"
     state = run_pipeline(
         query="What is the default of shared_buffers in Postgres 16?",

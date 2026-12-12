@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
 from evidenceflow.config import get_settings
+from evidenceflow.llm_resilience import create_gemini_client, invoke_gemini_with_resilience
 from evidenceflow.state import EvidenceFlowState, extract_gemini_token_usage
 from evidenceflow.graph.nodes.verifier import (
     extract_claimed_values,
@@ -46,8 +47,8 @@ def get_gemini_judge_client():
         api_key = getattr(settings, "GEMINI_API_KEY", None)
         if not api_key or len(api_key) <= 15 or "placeholder" in api_key.lower():
             return None
-        from google import genai
-        _gemini_judge_client = genai.Client(api_key=api_key)
+        timeout_s = float(getattr(settings, "LLM_TIMEOUT_SECONDS", 30.0))
+        _gemini_judge_client = create_gemini_client(api_key=api_key, timeout_seconds=timeout_s)
     return _gemini_judge_client
 
 
@@ -335,6 +336,10 @@ def l2_judge_node(
     llm_status = "skipped"
     usage_source = "none"
     used_model = "deterministic"
+    retry_count = 0
+    circuit_open = False
+    pure_api_latency_ms: Optional[float] = None
+    sleep_duration_ms: float = 0.0
 
     if client:
         llm_attempted = True
@@ -350,46 +355,64 @@ def l2_judge_node(
                 prior_version=state.prior_version,
                 contradiction_details=contradiction_details,
             )
-            resp = client.models.generate_content(
+            llm_res = invoke_gemini_with_resilience(
+                client=client,
                 model=model_name,
                 contents=prompt,
+                settings=settings,
             )
-            llm_status = "ok"
-            token_usage = extract_gemini_token_usage(resp)
-            usage_source = "provider" if token_usage else "unknown"
-            raw_text = resp.text.strip() if resp and resp.text else ""
-            cleaned = re.sub(r"^```(?:json)?\s*", "", raw_text, flags=re.MULTILINE)
-            cleaned = re.sub(r"\s*```$", "", cleaned, flags=re.MULTILINE).strip()
-            try:
-                data = json.loads(cleaned)
-                if not isinstance(data, dict):
-                    raise ValueError("Judge JSON must be an object")
-                verdict_str = str(data.get("verdict", "")).upper()
-                if verdict_str not in {"AFFIRMED", "REJECTED", "REVISED"}:
-                    raise ValueError(f"Invalid verdict '{verdict_str}'")
-                raw_score = float(data["score"])
-                if not (0.0 <= raw_score <= 1.0):
-                    raise ValueError(f"Out-of-range score {raw_score}")
-                verdict_data = {
-                    "verdict": verdict_str,
-                    "score": raw_score,
-                    "reasoning": str(data.get("reasoning", "LLM arbitration completed.")),
-                    "revised_answer": data.get("revised_answer"),
-                }
-            except (ValueError, TypeError, KeyError, json.JSONDecodeError) as parse_err:
-                logger.warning("LLM L2 Judge returned malformed result (%s). Failing closed.", parse_err)
-                verdict_data = {
-                    "verdict": "REJECTED",
-                    "score": 0.0,
-                    "reasoning": f"L2 Judge returned malformed output ({parse_err}); failing closed.",
-                    "revised_answer": None,
-                }
+            retry_count = llm_res.retry_count
+            circuit_open = llm_res.circuit_open
+            pure_api_latency_ms = llm_res.pure_api_latency_ms if llm_res.attempts > 0 else None
+            sleep_duration_ms = llm_res.sleep_duration_ms
+
+            if not llm_res.ok or not llm_res.response:
+                if llm_res.circuit_open:
+                    llm_status = "circuit_open"
+                    usage_source = "none"
+                    logger.warning("LLM L2 Judge bypassed due to OPEN circuit breaker. Falling back to deterministic evaluation.")
+                else:
+                    llm_status = "error"
+                    usage_source = "unknown"
+                    logger.warning("LLM L2 Judge evaluation failed (%s). Falling back to deterministic evaluation.", llm_res.error)
+            else:
+                resp = llm_res.response
+                llm_status = "ok"
+                token_usage = extract_gemini_token_usage(resp)
+                usage_source = "provider" if token_usage else "unknown"
+                raw_text = resp.text.strip() if resp and resp.text else ""
+                cleaned = re.sub(r"^```(?:json)?\s*", "", raw_text, flags=re.MULTILINE)
+                cleaned = re.sub(r"\s*```$", "", cleaned, flags=re.MULTILINE).strip()
+                try:
+                    data = json.loads(cleaned)
+                    if not isinstance(data, dict):
+                        raise ValueError("Judge JSON must be an object")
+                    verdict_str = str(data.get("verdict", "")).upper()
+                    if verdict_str not in {"AFFIRMED", "REJECTED", "REVISED"}:
+                        raise ValueError(f"Invalid verdict '{verdict_str}'")
+                    raw_score = float(data["score"])
+                    if not (0.0 <= raw_score <= 1.0):
+                        raise ValueError(f"Out-of-range score {raw_score}")
+                    verdict_data = {
+                        "verdict": verdict_str,
+                        "score": raw_score,
+                        "reasoning": str(data.get("reasoning", "LLM arbitration completed.")),
+                        "revised_answer": data.get("revised_answer"),
+                    }
+                except (ValueError, TypeError, KeyError, json.JSONDecodeError) as parse_err:
+                    logger.warning("LLM L2 Judge returned malformed result (%s). Failing closed.", parse_err)
+                    verdict_data = {
+                        "verdict": "REJECTED",
+                        "score": 0.0,
+                        "reasoning": f"L2 Judge returned malformed output ({parse_err}); failing closed.",
+                        "revised_answer": None,
+                    }
         except Exception as e:
             llm_status = "error"
             usage_source = "unknown"
             logger.warning("LLM L2 Judge evaluation failed (%s). Falling back to deterministic evaluation.", e)
 
-    # 3. Deterministic Fallback if LLM unavailable or failed
+    # 3. Deterministic Fallback if LLM unavailable, circuit open, or failed
     if not verdict_data:
         verdict_data = evaluate_l2_deterministic(
             query=query,
@@ -412,6 +435,7 @@ def l2_judge_node(
 
     l2_passed = verdict in {"AFFIRMED", "REVISED"}
 
+    used_live_llm = llm_attempted and not circuit_open
     audit_entry = {
         "node": "judge",
         "action": "l2_arbitrated",
@@ -420,11 +444,14 @@ def l2_judge_node(
         "l2_verdict": verdict,
         "l2_score": score,
         "l2_reasoning": reasoning,
-        "provider": "google" if llm_attempted else "none",
-        "model": used_model if llm_attempted else "deterministic",
+        "provider": "google" if used_live_llm else "none",
+        "model": used_model if used_live_llm else "deterministic",
         "usage_source": usage_source,
-        "retry_count": 0,
+        "retry_count": retry_count,
         "llm_status": llm_status,
+        "circuit_breaker_open": circuit_open,
+        "gemini_pure_api_latency_ms": pure_api_latency_ms,
+        "gemini_sleep_duration_ms": sleep_duration_ms,
         **token_usage,
     }
 

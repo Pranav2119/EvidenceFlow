@@ -11,6 +11,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 import httpx
 from evidenceflow.config import get_settings
+from evidenceflow.llm_resilience import create_gemini_client, invoke_gemini_with_resilience
 from evidenceflow.state import EvidenceFlowState, Citation, extract_gemini_token_usage
 
 logger = logging.getLogger(__name__)
@@ -22,8 +23,9 @@ _gemini_writer_client = None
 def _get_writer_client(api_key: str):
     global _gemini_writer_client
     if _gemini_writer_client is None:
-        from google import genai
-        _gemini_writer_client = genai.Client(api_key=api_key)
+        settings = get_settings()
+        timeout_s = float(getattr(settings, "LLM_TIMEOUT_SECONDS", 30.0))
+        _gemini_writer_client = create_gemini_client(api_key=api_key, timeout_seconds=timeout_s)
     return _gemini_writer_client
 
 
@@ -421,58 +423,43 @@ def answer_writer_node(state: EvidenceFlowState) -> Dict[str, Any]:
     pure_api_latency_ms: Optional[float] = None
     total_sleep_ms: float = 0.0
     attempts_count: int = 0
+    circuit_open: bool = False
 
     # D3-1: Check for real API key
-    if is_valid_gemini_key(settings.GEMINI_API_KEY):
+    llm_attempted = is_valid_gemini_key(settings.GEMINI_API_KEY)
+    if llm_attempted:
         try:
-            from google import genai
-            from google.genai.errors import APIError, ClientError, ServerError
-
             client = _get_writer_client(settings.GEMINI_API_KEY)
             prompt = build_grounded_prompt(query, target_version, passages, contradiction_details=contradiction_details)
+            llm_res = invoke_gemini_with_resilience(
+                client=client,
+                model=settings.GEMINI_MODEL,
+                contents=prompt,
+                settings=settings,
+            )
+            pure_api_latency_ms = llm_res.pure_api_latency_ms if llm_res.attempts > 0 else None
+            total_sleep_ms = llm_res.sleep_duration_ms
+            attempts_count = llm_res.attempts
+            circuit_open = llm_res.circuit_open
 
-            # Retry up to 2 times on transient 503/429 with isolated pure API timing [Rule m]
-            response = None
-            max_attempts = 3
-            pure_api_latency_ms = 0.0
-            total_sleep_ms = 0.0
-            attempts_count = 0
-            for attempt in range(1, max_attempts + 1):
-                attempts_count += 1
-                try:
-                    t_api_start = time.perf_counter()
-                    response = client.models.generate_content(
-                        model=settings.GEMINI_MODEL,
-                        contents=prompt,
-                    )
-                    pure_api_latency_ms += (time.perf_counter() - t_api_start) * 1000.0
-                    break
-                except (APIError, ServerError, httpx.HTTPError) as err:
-                    pure_api_latency_ms += (time.perf_counter() - t_api_start) * 1000.0
-                    if attempt < max_attempts and ("503" in str(err) or "429" in str(err) or "RemoteProtocolError" in str(err)):
-                        sleep_duration = 2.0 * attempt
-                        t_sleep_start = time.perf_counter()
-                        time.sleep(sleep_duration)
-                        total_sleep_ms += (time.perf_counter() - t_sleep_start) * 1000.0
-                        continue
-                    raise
-
-            if response and response.text:
-                draft_answer = response.text.strip()
+            if llm_res.ok and llm_res.response and getattr(llm_res.response, "text", None):
+                draft_answer = llm_res.response.text.strip()
                 synthesis_mode = "llm"
 
                 # D3-13: Capture token metrics for ablation & benchmarking
-                token_usage = extract_gemini_token_usage(response)
+                token_usage = extract_gemini_token_usage(llm_res.response)
             else:
+                if llm_res.circuit_open:
+                    logger.warning("AnswerWriter: Gemini circuit breaker OPEN, routing straight to deterministic fallback.")
+                elif llm_res.error:
+                    logger.warning("Gemini generation API call failed (%s), falling back to deterministic synthesis.", llm_res.error)
                 draft_answer, fallback_code = deterministic_fallback_answer(query, target_version, passages, contradiction_details=contradiction_details)
                 synthesis_mode = "fallback"
                 if fallback_code:
                     is_abstained = True
                     abstention_code = fallback_code
                     abstention_reason = f"Deterministic fallback could not answer query ({fallback_code})."
-
-        # Catch GenAI and network/transport errors (including RemoteProtocolError)
-        except (APIError, ClientError, ServerError, ConnectionError, TimeoutError, httpx.HTTPError, Exception) as e:
+        except Exception as e:
             logger.warning("Gemini generation API call failed (%s), falling back to deterministic synthesis.", e)
             draft_answer, fallback_code = deterministic_fallback_answer(query, target_version, passages, contradiction_details=contradiction_details)
             synthesis_mode = "fallback"
@@ -500,11 +487,14 @@ def answer_writer_node(state: EvidenceFlowState) -> Dict[str, Any]:
     # D3-4: strongly-typed Citation objects
     citations = extract_citations(draft_answer, passages)
 
-    llm_attempted = is_valid_gemini_key(settings.GEMINI_API_KEY)
-    llm_status = "ok" if (llm_attempted and synthesis_mode == "llm") else ("error" if llm_attempted else "skipped")
+    llm_status = (
+        "ok"
+        if (llm_attempted and synthesis_mode == "llm")
+        else ("circuit_open" if (llm_attempted and circuit_open) else ("error" if llm_attempted else "skipped"))
+    )
     usage_source = (
         ("provider" if token_usage else "unknown")
-        if llm_attempted
+        if (llm_attempted and not circuit_open)
         else "none"
     )
     audit_entry = {
@@ -513,11 +503,12 @@ def answer_writer_node(state: EvidenceFlowState) -> Dict[str, Any]:
         "citations_count": len(citations),
         "is_abstained": is_abstained,
         "synthesis_mode": synthesis_mode,
-        "provider": "google" if llm_attempted else "none",
-        "model": settings.GEMINI_MODEL if llm_attempted else "deterministic",
+        "provider": "google" if (llm_attempted and not circuit_open) else "none",
+        "model": settings.GEMINI_MODEL if (llm_attempted and not circuit_open) else "deterministic",
         "usage_source": usage_source,
-        "retry_count": max(0, attempts_count - 1) if llm_attempted else 0,
+        "retry_count": max(0, attempts_count - 1) if (llm_attempted and not circuit_open) else 0,
         "llm_status": llm_status,
+        "circuit_breaker_open": circuit_open,
         "gemini_pure_api_latency_ms": round(pure_api_latency_ms, 3) if pure_api_latency_ms is not None else None,
         "gemini_attempts": attempts_count if synthesis_mode == "llm" else None,
         "gemini_sleep_duration_ms": round(total_sleep_ms, 3) if synthesis_mode == "llm" else 0.0,

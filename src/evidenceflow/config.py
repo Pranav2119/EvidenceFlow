@@ -38,6 +38,31 @@ class Settings(BaseSettings):
         default="text-embedding-004",
         description="Gemini embedding model name (D2-2: configurable to avoid silent breakage on deprecation)",
     )
+    LLM_TIMEOUT_SECONDS: float = Field(
+        default=30.0,
+        ge=0.05,
+        description="Per-attempt timeout in seconds for Gemini generate_content calls",
+    )
+    LLM_MAX_RETRIES: int = Field(
+        default=2,
+        ge=0,
+        description="Number of retry attempts after an initial transient Gemini failure",
+    )
+    LLM_RETRY_BACKOFF_SECONDS: float = Field(
+        default=2.0,
+        ge=0.0,
+        description="Base exponential backoff delay in seconds between Gemini retries",
+    )
+    LLM_CIRCUIT_BREAKER_THRESHOLD: int = Field(
+        default=3,
+        ge=1,
+        description="Consecutive failed Gemini requests before opening the circuit breaker",
+    )
+    LLM_CIRCUIT_BREAKER_COOLDOWN_SECONDS: float = Field(
+        default=60.0,
+        ge=0.1,
+        description="Cooldown period in seconds while the Gemini circuit breaker short-circuits to fallback",
+    )
 
     # --- PostgreSQL Settings (Checkpointer, Step Ledger & Audit Trail) ---
     POSTGRES_USER: str = Field(
