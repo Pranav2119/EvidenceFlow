@@ -216,7 +216,8 @@ def run_independent_suite(
         settings.ENABLE_STRUCTURED_FAST_PATH = enable_structured_fast_path
 
         for idx, case in enumerate(cases, start=1):
-            ver = case.version_scope[-1] if len(case.version_scope) == 1 else None
+            # Do not pass explicit version hint for version_missing cases so pipeline resolves default scope.
+            ver = case.version_scope[-1] if (len(case.version_scope) == 1 and case.category != "version_missing") else None
             t0 = time.perf_counter()
             state = run_pipeline(
                 query=case.question,
@@ -230,6 +231,25 @@ def run_independent_suite(
             dur_ms = (time.perf_counter() - t0) * 1000.0
             latencies.append(dur_ms)
 
+            retrieved_ids = [
+                str(p.get("chunk_id") or p.get("id") or "")
+                for p in (state.retrieved_passages or [])
+                if (p.get("chunk_id") or p.get("id"))
+            ]
+            gold_ids = {ev.chunk_id for ev in case.gold_evidence}
+            gold_in_top1: Optional[bool] = None
+            gold_in_top5: Optional[bool] = None
+            rr: Optional[float] = None
+            if gold_ids:
+                top5 = retrieved_ids[:5]
+                gold_in_top1 = bool(retrieved_ids and retrieved_ids[0] in gold_ids)
+                gold_in_top5 = any(cid in gold_ids for cid in top5)
+                rr = 0.0
+                for rank, cid in enumerate(retrieved_ids, start=1):
+                    if cid in gold_ids:
+                        rr = round(1.0 / rank, 4)
+                        break
+
             outcome = evaluate_independent_case(case, state.draft_answer, state.is_abstained)
             outcomes.append(outcome)
             case_records.append({
@@ -239,11 +259,18 @@ def run_independent_suite(
                 "expected_decision": case.expected_decision,
                 "observed_decision": outcome.observed_decision,
                 "decision_correct": outcome.decision_correct,
+                "required_claims_matched": outcome.required_claims_matched,
+                "required_claims_total": outcome.required_claims_total,
+                "target_version": state.target_version,
                 "abstention_code": state.abstention_code,
                 "route_source": state.route_source,
                 "latency_ms": round(dur_ms, 2),
                 "error_category": outcome.error_category,
-                "retrieved_chunk_ids": [p.get("chunk_id") or p.get("id") for p in state.retrieved_passages],
+                "gold_chunk_ids": sorted(gold_ids),
+                "gold_in_top1": gold_in_top1,
+                "gold_in_top5": gold_in_top5,
+                "reciprocal_rank": rr,
+                "retrieved_chunk_ids": retrieved_ids,
                 "draft_answer": state.draft_answer,
             })
 
@@ -261,6 +288,22 @@ def run_independent_suite(
         settings.ENABLE_STRUCTURED_FAST_PATH = orig_fp
 
     summary = aggregate_independent_outcomes(outcomes)
+    ret_eval = [r for r in case_records if r.get("gold_in_top5") is not None]
+    ret_by_cat: Dict[str, Dict[str, Any]] = {}
+    for r in ret_eval:
+        cat = str(r["category"])
+        b = ret_by_cat.setdefault(cat, {"evaluated": 0, "top1_hits": 0, "top5_hits": 0, "rr_sum": 0.0})
+        b["evaluated"] += 1
+        b["top1_hits"] += int(bool(r["gold_in_top1"]))
+        b["top5_hits"] += int(bool(r["gold_in_top5"]))
+        b["rr_sum"] += float(r["reciprocal_rank"] or 0.0)
+    for cat, b in ret_by_cat.items():
+        n = b["evaluated"]
+        b["recall_at_1"] = round(b["top1_hits"] / n, 4) if n else 0.0
+        b["recall_at_5"] = round(b["top5_hits"] / n, 4) if n else 0.0
+        b["mrr"] = round(b["rr_sum"] / n, 4) if n else 0.0
+        b.pop("rr_sum", None)
+
     q = compute_quantiles(latencies, (50.0, 95.0, 99.0))
     return {
         "dataset_file": Path(dataset_path).name,
@@ -270,6 +313,11 @@ def run_independent_suite(
         "structured_fast_path": enable_structured_fast_path,
         "metrics": {
             **summary,
+            "retrieval_evaluated_cases": len(ret_eval),
+            "retrieval_recall_at_1": round(sum(1 for r in ret_eval if r["gold_in_top1"]) / len(ret_eval), 4) if ret_eval else 0.0,
+            "retrieval_recall_at_5": round(sum(1 for r in ret_eval if r["gold_in_top5"]) / len(ret_eval), 4) if ret_eval else 0.0,
+            "retrieval_mrr": round(sum(float(r["reciprocal_rank"] or 0.0) for r in ret_eval) / len(ret_eval), 4) if ret_eval else 0.0,
+            "by_category_retrieval": ret_by_cat,
             "latency_p50_ms": round(q[50.0], 2),
             "latency_p95_ms": round(q[95.0], 2),
             "latency_p99_ms": round(q[99.0], 2),
