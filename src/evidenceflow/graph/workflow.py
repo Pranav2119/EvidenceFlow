@@ -16,6 +16,7 @@ from langgraph.checkpoint.postgres import PostgresSaver
 from langgraph.graph import StateGraph, START, END
 
 from evidenceflow.config import get_settings
+from evidenceflow.observability.logging import format_query_for_log
 from evidenceflow.state import EvidenceFlowState, Citation
 from evidenceflow.guardrails.input_guardrail import input_guardrail_node
 from evidenceflow.graph.nodes import (
@@ -502,7 +503,11 @@ def run_pipeline(
                     citations=cached_citations,
                     target_versions=target_ver,
                 )
-                logger.info("Saved verified answer to L1 Exact cache for query: '%s' (v%s)", query[:50], target_ver)
+                logger.info(
+                    "Saved verified answer to L1 Exact cache for query: '%s' (v%s)",
+                    format_query_for_log(query),
+                    target_ver,
+                )
         except Exception as e:
             logger.warning("Failed to store verified response into cache: %s", e)
 

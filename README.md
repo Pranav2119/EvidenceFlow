@@ -389,6 +389,15 @@ uv run python -m evidenceflow.eval.run_guardrail_exam --delay 1.5
 
 ---
 
+## Monitoring, Cost Estimates & Alerting
+
+- **Metrics (`/metrics`)**: Protected by `X-API-Key` / Bearer authentication (returns Prometheus text by default or JSON via `/metrics?format=json`). All metric labels use fixed system values (`endpoint`, `status_code`, `outcome`, `stage`, `node`, `model`, `status`, `event`) and never include user-supplied text.
+- **Query Log Privacy (`LOG_QUERY_TEXT`)**: Question text logging defaults to `false` when `APP_ENV=production` (`[redacted len=...]`) and `true` in `development`/`test` unless explicitly overridden.
+- **Gemini Pricing & Free-Tier Disclaimer**: Default `GEMINI_INPUT_USD_PER_1M=0.30` and `GEMINI_OUTPUT_USD_PER_1M=2.50` match Google AI Studio paid list pricing for `gemini-3.5-flash-lite`, while validated cache hits always report `estimated_cost_usd=0.0`. **Note:** If you are running on the Gemini API free tier, Google bills `$0`, so `estimated_cost_usd` and daily spend counters are **reference estimates only** showing what equivalent paid usage would cost.
+- **Alerts & Cooldown (`ALERT_COOLDOWN_SECONDS=300`)**: Webhook/Sentry alerts fire on `budget_exceeded`, `unhandled_exception`, `health_degraded`, `circuit_breaker_open`, and `gemini_quota_exceeded`, deduplicated per event type by `ALERT_COOLDOWN_SECONDS` and redacted to exclude user queries, API keys, and passwords.
+
+---
+
 ## Auditability & Append-Only Invariants
 
 Every conversation turn, node step, and verified claim is stored in PostgreSQL:

@@ -20,6 +20,7 @@ from typing import Any, Callable, Dict, Optional, TypeVar
 from evidenceflow.config import get_settings
 from evidenceflow.ingestion.index_qdrant import index_chunks, index_from_precomputed
 from evidenceflow.memory.init_neo4j import init_neo4j_schema
+from evidenceflow.observability.logging import configure_logging
 from evidenceflow.storage import get_qdrant_client
 from evidenceflow.storage.migrate_postgres import ensure_database_exists, run_migrations
 
@@ -183,9 +184,9 @@ def bootstrap_dependencies(
 
 
 def main() -> None:
-    logging.basicConfig(
-        level=os.getenv("LOG_LEVEL", "INFO").upper(),
-        format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+    configure_logging(
+        level=os.getenv("LOG_LEVEL", "INFO"),
+        log_format=os.getenv("LOG_FORMAT", "json"),
     )
     parser = argparse.ArgumentParser(description="Bootstrap EvidenceFlow dependencies and start API server.")
     parser.add_argument("--bootstrap-only", action="store_true", help="Run migrations/schema/indexing and exit")

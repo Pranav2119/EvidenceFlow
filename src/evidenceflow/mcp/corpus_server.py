@@ -18,6 +18,7 @@ from qdrant_client.http import models
 
 from evidenceflow.config import get_settings
 from evidenceflow.mcp.auth import run_mcp_server_with_transport_guard
+from evidenceflow.observability.logging import format_query_for_log
 from evidenceflow.storage import get_qdrant_client
 from evidenceflow.storage.qdrant_client import get_evidence_qdrant_client
 
@@ -150,7 +151,7 @@ def search_passages(
             ),
         }
     except Exception as e:
-        logger.error("search_passages failed for query '%s': %s", query_clean, e)
+        logger.error("search_passages failed for query '%s': %s", format_query_for_log(query_clean, max_chars=80), e)
         return {"status": "error", "error": str(e)}
 
 
