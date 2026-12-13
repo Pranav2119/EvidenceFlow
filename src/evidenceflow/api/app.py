@@ -11,11 +11,12 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
 from typing import Any, Callable, Dict, List, Optional
 import uuid
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
-from fastapi.responses import JSONResponse
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
+from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field, field_validator
 
 from evidenceflow.api.auth import (
@@ -30,6 +31,14 @@ from evidenceflow.cache.redis_stores import create_redis_client
 from evidenceflow.config import get_settings
 from evidenceflow.graph.nodes.cache_gatekeeper import get_cache_manager
 from evidenceflow.graph.workflow import run_pipeline
+from evidenceflow.observability.logging import configure_logging, get_request_id, reset_log_context, set_log_context
+from evidenceflow.observability.metrics import PricingSchedule
+from evidenceflow.observability.monitoring import (
+    AlertDispatcher,
+    DailyBudgetExceededError,
+    DailyBudgetTracker,
+    ObservabilityRegistry,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +83,8 @@ class QueryResponse(BaseModel):
     l2_verdict: Optional[str] = None
     thread_id: str
     turn_id: Optional[str] = None
+    latency_ms: float = 0.0
+    estimated_cost_usd: Optional[float] = None
     citations: List[CitationResponse] = Field(default_factory=list)
 
 
@@ -223,10 +234,17 @@ def create_app(
     health_checker: Optional[Callable[[], Dict[str, str]]] = None,
     settings_provider: Optional[Callable[[], Any]] = None,
     thread_store: Optional[ThreadOwnershipStore] = None,
+    budget_tracker: Optional[DailyBudgetTracker] = None,
+    alert_dispatcher: Optional[AlertDispatcher] = None,
+    metrics_registry: Optional[ObservabilityRegistry] = None,
 ) -> FastAPI:
     """Builds the EvidenceFlow FastAPI application with injectable dependencies for clean testing."""
     cfg_fn = settings_provider or get_settings
     startup_cfg = cfg_fn()
+    configure_logging(
+        level=getattr(startup_cfg, "LOG_LEVEL", "INFO"),
+        log_format=getattr(startup_cfg, "LOG_FORMAT", "json"),
+    )
     validate_api_startup_security(startup_cfg)
 
     env_val = str(getattr(startup_cfg, "APP_ENV", os.getenv("APP_ENV", "development")) or "").strip().lower()
@@ -243,15 +261,96 @@ def create_app(
 
     _limiter_holder: Dict[str, Optional[RedisRateLimiter]] = {"instance": rate_limiter}
     _thread_holder: Dict[str, Optional[ThreadOwnershipStore]] = {"instance": thread_store}
+    _budget_holder: Dict[str, Optional[DailyBudgetTracker]] = {"instance": budget_tracker}
+    _alert_holder: Dict[str, Optional[AlertDispatcher]] = {"instance": alert_dispatcher}
+    _metrics_reg = metrics_registry or ObservabilityRegistry()
     run_fn = pipeline_runner or run_pipeline
     health_fn = health_checker or default_health_check
 
+    def _get_alerter() -> AlertDispatcher:
+        if _alert_holder["instance"] is None:
+            cfg = cfg_fn()
+            _alert_holder["instance"] = AlertDispatcher(
+                webhook_url=str(getattr(cfg, "ALERT_WEBHOOK_URL", "") or ""),
+                sentry_dsn=str(getattr(cfg, "SENTRY_DSN", "") or ""),
+                environment=str(getattr(cfg, "APP_ENV", "development") or "development"),
+            )
+        return _alert_holder["instance"]
+
+    def _get_budget_tracker() -> DailyBudgetTracker:
+        if _budget_holder["instance"] is None:
+            cfg = cfg_fn()
+            sec_client = None
+            if getattr(cfg, "REDIS_ENABLED", True):
+                sec_url = getattr(cfg, "REDIS_SECURITY_URL", None) or getattr(cfg, "REDIS_URL", None)
+                sec_client = create_redis_client(sec_url, require_redis=False)
+            limit = float(getattr(cfg, "DAILY_LLM_BUDGET_USD", 5.0) or 0.0)
+            _budget_holder["instance"] = DailyBudgetTracker(limit_usd=limit, redis_client=sec_client)
+        return _budget_holder["instance"]
+
+    def _current_pricing() -> PricingSchedule:
+        cfg = cfg_fn()
+        model_name = str(getattr(cfg, "GEMINI_MODEL", "gemini-2.5-flash") or "gemini-2.5-flash")
+        return PricingSchedule(
+            pricing_revision=f"{model_name}:2026-12",
+            input_usd_per_1m=float(getattr(cfg, "GEMINI_INPUT_USD_PER_1M", 0.10) or 0.0),
+            output_usd_per_1m=float(getattr(cfg, "GEMINI_OUTPUT_USD_PER_1M", 0.40) or 0.0),
+        )
+
+    @app.middleware("http")
+    async def _request_context_middleware(request: Request, call_next: Callable[..., Any]) -> Response:
+        req_id = (request.headers.get("X-Request-ID") or "").strip() or uuid.uuid4().hex
+        tokens = set_log_context(request_id=req_id)
+        t0 = time.perf_counter()
+        try:
+            response = await call_next(request)
+            response.headers["X-Request-ID"] = req_id
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+            if request.url.path != "/metrics":
+                logger.info(
+                    "HTTP request completed",
+                    extra={
+                        "method": request.method,
+                        "path": request.url.path,
+                        "status_code": response.status_code,
+                        "latency_ms": elapsed_ms,
+                    },
+                )
+            return response
+        finally:
+            reset_log_context(tokens)
+
     @app.exception_handler(Exception)
-    async def _unhandled_exception_handler(_request: Request, exc: Exception) -> JSONResponse:
-        logger.exception("Unhandled API exception: %s", exc)
+    async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+        req_id = get_request_id() or uuid.uuid4().hex
+        logger.exception(
+            "Unhandled API exception",
+            extra={
+                "request_id": req_id,
+                "method": request.method,
+                "path": request.url.path,
+                "error_type": type(exc).__name__,
+            },
+        )
+        _metrics_reg.record_non_pipeline_request(
+            endpoint=request.url.path,
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            outcome="error",
+        )
+        alerter = _get_alerter()
+        if alerter.is_configured():
+            res = alerter.send_alert(
+                event="unhandled_exception",
+                severity="error",
+                message=f"Unhandled {type(exc).__name__} on {request.method} {request.url.path}",
+                details={"request_id": req_id, "path": request.url.path, "error_type": type(exc).__name__},
+            )
+            if res.get("webhook_sent") or res.get("sentry_sent"):
+                _metrics_reg.record_alert("unhandled_exception")
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content={"detail": "Internal server error"},
+            headers={"X-Request-ID": req_id},
         )
 
     def _get_limiter() -> RedisRateLimiter:
@@ -316,13 +415,56 @@ def create_app(
             content={"status": "ok" if all_ok else "degraded", "checks": sanitized_checks},
         )
 
+    @app.get("/metrics")
+    def metrics_endpoint(format: Optional[str] = Query(default=None)) -> Response:
+        tracker = _get_budget_tracker()
+        daily_spend = tracker.get_daily_spend()
+        if (format or "").strip().lower() == "json":
+            return JSONResponse(
+                content=_metrics_reg.snapshot(
+                    daily_spend_usd=daily_spend,
+                    daily_budget_usd=tracker.limit_usd,
+                )
+            )
+        prom_text = _metrics_reg.render_prometheus(
+            daily_spend_usd=daily_spend,
+            daily_budget_usd=tracker.limit_usd,
+        )
+        return PlainTextResponse(content=prom_text, media_type="text/plain; version=0.0.4; charset=utf-8")
+
     @app.post("/v1/query", response_model=QueryResponse)
     def query_endpoint(
         payload: QueryRequest,
+        response: Response,
         principal: APIPrincipal = Depends(_authenticate_and_rate_limit),
     ) -> QueryResponse:
+        t_start = time.perf_counter()
         thread_id = (payload.thread_id or "").strip() or f"api-{principal.user_id}-{uuid.uuid4().hex[:8]}"
         _get_thread_store().verify_or_bind(thread_id, principal.user_id)
+
+        tracker = _get_budget_tracker()
+        try:
+            tracker.check_budget()
+        except DailyBudgetExceededError as exc:
+            _metrics_reg.record_non_pipeline_request(
+                endpoint="/v1/query",
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                outcome="budget_exceeded",
+            )
+            alerter = _get_alerter()
+            if alerter.is_configured():
+                res = alerter.send_alert(
+                    event="budget_exceeded",
+                    severity="warning",
+                    message=str(exc),
+                    details={"spent_usd": exc.spent_usd, "limit_usd": exc.limit_usd, "user_id": principal.user_id},
+                )
+                if res.get("webhook_sent") or res.get("sentry_sent"):
+                    _metrics_reg.record_alert("budget_exceeded")
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=str(exc),
+            )
 
         state = run_fn(
             query=payload.query,
@@ -332,6 +474,44 @@ def create_app(
             enable_memory=payload.enable_memory,
             enable_cache=payload.enable_cache,
         )
+        elapsed_ms = round((time.perf_counter() - t_start) * 1000.0, 3)
+        audit_trail = list(getattr(state, "audit_trail", []) or [])
+        is_abstained = bool(state.is_abstained)
+        cache_hit = bool(state.cache_hit)
+        outcome = "cache_hit" if cache_hit else ("abstained" if is_abstained else "answered")
+
+        obs = _metrics_reg.record_query_observability(
+            endpoint="/v1/query",
+            status_code=status.HTTP_200_OK,
+            outcome=outcome,
+            latency_ms=elapsed_ms,
+            audit_trail=audit_trail,
+            cache_hit=cache_hit,
+            is_abstained=is_abstained,
+            pricing=_current_pricing(),
+            trace_id=str(getattr(state, "turn_id", None) or get_request_id() or "trace"),
+        )
+        req_cost = float(obs["request_cost_usd"])
+        if req_cost > 0.0:
+            tracker.record_spend(req_cost)
+
+        response.headers["X-Request-Latency-Ms"] = f"{elapsed_ms:.3f}"
+        response.headers["X-Request-Cost-USD"] = f"{req_cost:.8f}"
+
+        logger.info(
+            "Query processed",
+            extra={
+                "thread_id": state.thread_id,
+                "turn_id": state.turn_id,
+                "outcome": outcome,
+                "cache_hit": cache_hit,
+                "is_abstained": is_abstained,
+                "target_version": state.target_version,
+                "latency_ms": elapsed_ms,
+                "cost_usd": req_cost,
+            },
+        )
+
         citations = [
             CitationResponse(
                 chunk_id=c.chunk_id if hasattr(c, "chunk_id") else c["chunk_id"],
@@ -345,18 +525,20 @@ def create_app(
         ]
         return QueryResponse(
             answer=state.draft_answer,
-            is_abstained=bool(state.is_abstained),
+            is_abstained=is_abstained,
             abstention_code=state.abstention_code,
             abstention_reason=state.abstention_reason,
             target_version=state.target_version,
             prior_version=state.prior_version,
-            cache_hit=bool(state.cache_hit),
+            cache_hit=cache_hit,
             cached_layer=state.cached_layer,
             l1_passed=bool(state.l1_passed),
             l2_invoked=bool(state.l2_invoked),
             l2_verdict=state.l2_verdict,
             thread_id=state.thread_id,
             turn_id=state.turn_id,
+            latency_ms=elapsed_ms,
+            estimated_cost_usd=req_cost,
             citations=citations,
         )
 

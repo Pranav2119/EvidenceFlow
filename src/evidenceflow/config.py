@@ -208,6 +208,33 @@ class Settings(BaseSettings):
         default="INFO",
         description="Logging verbosity level",
     )
+    LOG_FORMAT: str = Field(
+        default="json",
+        description="Log formatter: 'json' (structured JSON) or 'text'",
+    )
+    DAILY_LLM_BUDGET_USD: float = Field(
+        default=5.0,
+        ge=0.0,
+        description="Maximum daily USD spend allowed for LLM calls across API requests (0 disables cap)",
+    )
+    ALERT_WEBHOOK_URL: str = Field(
+        default="",
+        description="Optional webhook URL (Slack/Discord/HTTP) for unhandled error and budget cap alerts",
+    )
+    SENTRY_DSN: str = Field(
+        default="",
+        description="Optional Sentry DSN for error and budget cap event alerts",
+    )
+    GEMINI_INPUT_USD_PER_1M: float = Field(
+        default=0.10,
+        ge=0.0,
+        description="Configured Gemini input token pricing per 1M tokens in USD",
+    )
+    GEMINI_OUTPUT_USD_PER_1M: float = Field(
+        default=0.40,
+        ge=0.0,
+        description="Configured Gemini output token pricing per 1M tokens in USD",
+    )
     RETRIEVAL_LIMIT: int = Field(
         default=5,
         description="Max passages returned per retrieval query (D3-14: config-driven, not hardcoded in node)",
