@@ -263,9 +263,34 @@ class Settings(BaseSettings):
         default=5,
         description="Max passages returned per retrieval query (D3-14: config-driven, not hardcoded in node)",
     )
+    RETRIEVAL_MODE: str = Field(
+        default="hybrid",
+        description="Retrieval pipeline mode: 'hybrid' (Qdrant native dense+sparse + cross-encoder reranker) or 'dense' (legacy dense+BM25 RRF)",
+    )
+    ENABLE_RERANKER: bool = Field(
+        default=True,
+        description="Enable FastEmbed cross-encoder reranking when RETRIEVAL_MODE='hybrid'",
+    )
+    SPARSE_EMBEDDING_MODEL: str = Field(
+        default="Qdrant/bm25",
+        description="FastEmbed SparseTextEmbedding model used for Qdrant native sparse vectors",
+    )
+    RERANKER_MODEL: str = Field(
+        default="Xenova/ms-marco-MiniLM-L-6-v2",
+        description="FastEmbed TextCrossEncoder model used for passage reranking",
+    )
+    HYBRID_PREFETCH_LIMIT: int = Field(
+        default=20,
+        ge=1,
+        description="Candidate limit per dense/sparse branch in Qdrant native hybrid prefetch",
+    )
     RETRIEVAL_SCORE_THRESHOLD: float = Field(
+        default=0.35,
+        description="Calibrated confidence cutoff for hybrid cross-encoder sigmoid scores (tuned on 200-case tuning split)",
+    )
+    RETRIEVAL_DENSE_SCORE_THRESHOLD: float = Field(
         default=0.60,
-        description="Minimum vector similarity score cutoff; lower scores trigger clean abstention",
+        description="Legacy cosine similarity cutoff used when RETRIEVAL_MODE='dense'",
     )
     ENABLE_STRUCTURED_FAST_PATH: bool = Field(
         default=False,

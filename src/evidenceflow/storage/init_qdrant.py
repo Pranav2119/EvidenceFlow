@@ -25,25 +25,30 @@ def init_collection(recreate: bool = False) -> str:
 
     existing = [c.name for c in client.get_collections().collections]
 
+    vectors_config = {"dense": models.VectorParams(size=dim, distance=models.Distance.COSINE)}
+    sparse_vectors_config = {"sparse": models.SparseVectorParams(modifier=models.Modifier.IDF)}
+
     if collection_name in existing:
         if recreate:
             logger.info("Collection '%s' exists. Recreating atomically...", collection_name)
             # D2-4: recreate_collection is atomic delete+create — avoids race on eventual-consistent backends
             client.recreate_collection(
                 collection_name=collection_name,
-                vectors_config=models.VectorParams(size=dim, distance=models.Distance.COSINE),
+                vectors_config=vectors_config,
+                sparse_vectors_config=sparse_vectors_config,
             )
         else:
             logger.info("Collection '%s' already exists. Use --recreate to rebuild.", collection_name)
             return collection_name
     else:
         logger.info(
-            "Creating collection '%s' with dimension=%d (provider: %s, distance: COSINE)...",
+            "Creating hybrid collection '%s' with dense dim=%d + sparse IDF (provider: %s, distance: COSINE)...",
             collection_name, dim, settings.EMBEDDING_PROVIDER
         )
         client.create_collection(
             collection_name=collection_name,
-            vectors_config=models.VectorParams(size=dim, distance=models.Distance.COSINE),
+            vectors_config=vectors_config,
+            sparse_vectors_config=sparse_vectors_config,
         )
 
     # Create payload indexes for single-stage filtered HNSW traversal

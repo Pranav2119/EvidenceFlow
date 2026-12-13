@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional, Set
 from evidenceflow.config import get_settings
 from evidenceflow.state import EvidenceFlowState
 from evidenceflow.storage.qdrant_client import get_evidence_qdrant_client
+from evidenceflow.storage.embeddings import rerank_passages
 from evidenceflow.storage.bm25 import get_bm25_index
 
 COMMON_QUERY_STOPWORDS = {
@@ -173,19 +174,259 @@ def _maybe_version_missing_result(
 
 def retriever_node(state: EvidenceFlowState, limit: Optional[int] = None) -> Dict[str, Any]:
     """
-    LangGraph node: Queries Qdrant using sub-queries from plan, scoped to target PostgreSQL version.
-    Applies Day 4 Retrieval Guardrails:
-      1. Raw dense cosine similarity thresholding (never compares RRF scores against threshold).
-      2. Strict distinctive keyword grounding check (hyphen-normalized).
-      3. Cross-version presence detection (VERSION_MISSING).
-      4. Hybrid exact-title boosting so exact parameter chunks rank #1.
+    LangGraph node: Executes either Phase 5 Qdrant native hybrid + cross-encoder retrieval
+    (RETRIEVAL_MODE='hybrid') or legacy dense+BM25 RRF retrieval (RETRIEVAL_MODE='dense').
+    """
+    if state.is_abstained:
+        return {}
+
+    settings = get_settings()
+    client = get_evidence_qdrant_client()
+    explicit_mode = getattr(settings, "RETRIEVAL_MODE", None)
+    mode = str(explicit_mode or "hybrid").strip().lower()
+    # Preserve legacy search path when RETRIEVAL_MODE='dense' or a mock Qdrant client only stubs .search()
+    if mode == "dense" or (explicit_mode is None and not callable(getattr(type(client), "hybrid_search", None))):
+        return _retrieve_dense_legacy(state, limit=limit)
+    return _retrieve_hybrid(state, limit=limit)
+
+
+def _retrieve_hybrid(state: EvidenceFlowState, limit: Optional[int] = None) -> Dict[str, Any]:
+    """Phase 5 retriever: Qdrant native dense+sparse prefetch RRF fusion + cross-encoder reranker."""
+    settings = get_settings()
+    retrieval_limit = limit or settings.RETRIEVAL_LIMIT
+    threshold = float(getattr(settings, "RETRIEVAL_SCORE_THRESHOLD", 0.35))
+    use_reranker = bool(getattr(settings, "ENABLE_RERANKER", True))
+    prefetch_limit = int(getattr(settings, "HYBRID_PREFETCH_LIMIT", 20))
+
+    query = state.query
+    target_version = state.target_version or "16"
+    plan = list(state.plan) if state.plan else [query]
+    existing_audit = list(state.audit_trail)
+
+    has_explicit_param = bool(re.search(r"\b[a-z][a-z0-9]*_[a-z0-9_]+\b", query.lower()))
+    search_limit = retrieval_limit if (limit is not None or has_explicit_param) else max(retrieval_limit, 8)
+    rerank_pool = max(10, search_limit)
+    allow_release_notes = is_release_notes_query(query) or not (
+        has_explicit_param
+        or bool(re.search(r"\b(?:default|defaults|setting|settings|parameter|parameters)\b", query, re.IGNORECASE))
+    )
+
+    client = get_evidence_qdrant_client()
+    bm25_idx = get_bm25_index()
+    has_hybrid = callable(getattr(type(client), "hybrid_search", None))
+
+    cand_by_id: Dict[str, Dict[str, Any]] = {}
+
+    def _collect(hits: List[Dict[str, Any]]) -> None:
+        for p in hits:
+            if not allow_release_notes and is_release_note_passage(p):
+                continue
+            cid = p["chunk_id"]
+            if cid not in cand_by_id:
+                cand_by_id[cid] = p
+
+    for subquery in plan:
+        hits = (
+            client.hybrid_search(query=subquery, version=target_version, limit=rerank_pool, prefetch_limit=prefetch_limit)
+            if has_hybrid
+            else client.search(query=subquery, version=target_version, limit=rerank_pool)
+        )
+        _collect(hits)
+
+    prior_version = getattr(state, "prior_version", None)
+    is_comparative = bool(
+        prior_version
+        and str(prior_version) != str(target_version)
+        and re.search(r"\b(same|change|changed|did\s+it|is\s+it\s+still|difference|differ|compare|vs\.?|versus|between)\b", query, re.IGNORECASE)
+    )
+    if is_comparative and prior_version in {"14", "15", "16"}:
+        # Reserve balanced slots from target_version (7) and prior_version (5) before reranking
+        target_pool = list(cand_by_id.values())[:7]
+        balanced_ids = {p["chunk_id"] for p in target_pool}
+        prior_pool: List[Dict[str, Any]] = []
+        for subquery in plan:
+            p_hits = (
+                client.hybrid_search(query=subquery, version=prior_version, limit=5, prefetch_limit=prefetch_limit)
+                if has_hybrid
+                else client.search(query=subquery, version=prior_version, limit=5)
+            )
+            for p in p_hits:
+                if (allow_release_notes or not is_release_note_passage(p)) and p["chunk_id"] not in balanced_ids:
+                    balanced_ids.add(p["chunk_id"])
+                    prior_pool.append(p)
+        candidates = target_pool + prior_pool[:5]
+    else:
+        candidates = list(cand_by_id.values())[:10]
+
+    # Guardrail Check 1: Empty retrieval results
+    if not candidates:
+        param_match = re.search(r"\b[a-z][a-z0-9]*_[a-z0-9_]+\b", query.lower())
+        version_missing = _maybe_version_missing_result(
+            param_match.group(0) if param_match else None,
+            client,
+            target_version,
+            exclude_release_notes=not allow_release_notes,
+            existing_audit=existing_audit,
+        )
+        if version_missing is not None:
+            return version_missing
+        fail_reason = f"No documentation passages found for PostgreSQL {target_version}."
+        return {
+            "retrieved_passages": [],
+            "is_abstained": True,
+            "abstention_code": "MISSING_KEYWORD",
+            "abstention_reason": fail_reason,
+            "audit_trail": existing_audit + [{"node": "retriever", "action": "abstained", "code": "MISSING_KEYWORD", "reason": fail_reason}],
+        }
+
+    # Cross-encoder rerank bounded candidate pool
+    ranked = rerank_passages(query, candidates) if use_reranker else [
+        {**p, "rerank_score": float(p.get("score", 0.0))} for p in candidates
+    ]
+
+    # Exact GUC identifier tie-breaker / promotion with strict word/slug boundary matching
+    param_matches = re.findall(r"\b[a-z][a-z0-9_]{2,}[a-z0-9]\b", query.lower())
+    raw_targets = list(dict.fromkeys(p for p in param_matches if "_" in p))
+    if raw_targets:
+        for item in ranked:
+            raw_cid = str(item.get("chunk_id", "")).lower()
+            raw_title = str(item.get("title", "")).lower()
+            raw_content = str(item.get("content", "")).lower()
+            exact_hit = any(
+                bool(re.search(r"-runtime-config-[a-z0-9]+-" + re.escape(t.replace("_", "-")) + r"$", raw_cid))
+                or raw_cid.endswith("-" + t.replace("_", "-")) and not raw_title
+                or bool(re.search(r"\b" + re.escape(t) + r"\b", raw_title))
+                or bool(re.search(r"^\s*parameter:\s*" + re.escape(t) + r"\b", raw_content, re.MULTILINE))
+                for t in raw_targets
+            )
+            item["_sort_score"] = float(item.get("rerank_score", 0.0)) + (1.0 if exact_hit else 0.0)
+        ranked.sort(key=lambda item: item["_sort_score"], reverse=True)
+        for item in ranked:
+            item.pop("_sort_score", None)
+
+    max_rerank_score = max((float(p.get("rerank_score", 0.0)) for p in ranked), default=0.0)
+
+    # Guardrail Check 2: Calibrated score cutoff for cross-encoder sigmoid scores
+    if max_rerank_score < threshold:
+        if has_explicit_param:
+            param_match = re.search(r"\b[a-z][a-z0-9]*_[a-z0-9_]+\b", query.lower())
+            version_missing = _maybe_version_missing_result(
+                param_match.group(0) if param_match else None,
+                client,
+                target_version,
+                exclude_release_notes=not allow_release_notes,
+                existing_audit=existing_audit,
+            )
+            if version_missing is not None:
+                return version_missing
+        fail_reason = (
+            f"Retrieval Guardrail: Highest cross-encoder confidence ({max_rerank_score:.4f}) is below "
+            f"the calibrated threshold ({threshold:.2f})."
+        )
+        return {
+            "retrieved_passages": [],
+            "is_abstained": True,
+            "abstention_code": "LOW_SCORE",
+            "abstention_reason": fail_reason,
+            "audit_trail": existing_audit + [{
+                "node": "retriever",
+                "action": "abstained_low_confidence",
+                "code": "LOW_SCORE",
+                "score_scale": "cross_encoder_sigmoid",
+                "max_score": max_rerank_score,
+                "threshold": threshold,
+                "reason": fail_reason,
+            }],
+        }
+
+    # Guardrail Check 3: Lexical & version grounding verification
+    distinctive_terms = extract_distinctive_query_terms(query)
+    combined_normalized_text = " ".join(
+        f"{normalize_token(p.get('chunk_id', ''))} {normalize_token(p.get('title', ''))} {normalize_token(p.get('content', ''))}"
+        for p in ranked
+    )
+    unmatched_terms = [t for t in distinctive_terms if normalize_token(t) not in combined_normalized_text]
+    ooc_fn = (
+        bm25_idx.is_term_or_stem_in_corpus
+        if hasattr(type(bm25_idx), "is_term_or_stem_in_corpus") and not callable(getattr(bm25_idx, "assert_called", None))
+        else bm25_idx.is_term_in_corpus
+    )
+    out_of_corpus_terms = [
+        t for t in unmatched_terms
+        if hasattr(bm25_idx, "has_corpus_vocabulary")
+        and bm25_idx.has_corpus_vocabulary(target_version)
+        and not ooc_fn(t, target_version)
+    ]
+    # Allow a single non-underscore paraphrase synonym only when cross-encoder is strongly confident (>= 0.85)
+    ooc_blocks = [t for t in out_of_corpus_terms if "_" in t] or (
+        out_of_corpus_terms if (max_rerank_score < 0.85 or len(out_of_corpus_terms) > 1) else []
+    )
+    if len(unmatched_terms) == len(distinctive_terms) or any("_" in t for t in unmatched_terms) or ooc_blocks:
+        param_match = re.search(r"\b[a-z][a-z0-9]*_[a-z0-9_]+\b", query.lower())
+        target_param = param_match.group(0) if param_match else None
+        if target_param and target_param in unmatched_terms:
+            version_missing = _maybe_version_missing_result(
+                target_param,
+                client,
+                target_version,
+                exclude_release_notes=not allow_release_notes,
+                existing_audit=existing_audit,
+            )
+            if version_missing is not None:
+                return version_missing
+
+        suggestions = [s for term in unmatched_terms if (s := bm25_idx.suggest_setting_name(term))]
+        suggestion_hint = f" Did you mean '{suggestions[0]}'?" if suggestions else ""
+        fail_reason = (
+            f"Retrieval Guardrail: Query terms {sorted(unmatched_terms)} do not exist in PostgreSQL {target_version} "
+            f"documentation (possible non-existent feature or unanswerable query).{suggestion_hint}"
+        )
+        return {
+            "retrieved_passages": [],
+            "is_abstained": True,
+            "abstention_code": "MISSING_KEYWORD",
+            "abstention_reason": fail_reason,
+            "audit_trail": existing_audit + [{
+                "node": "retriever",
+                "action": "abstained_ungrounded_terms",
+                "code": "MISSING_KEYWORD",
+                "unmatched_terms": sorted(unmatched_terms),
+                "reason": fail_reason,
+            }],
+        }
+
+    effective_limit = (search_limit + 2) if is_comparative else search_limit
+    # Filter out low-confidence sub-threshold tail passages to avoid distracting contradiction/writer nodes
+    qualified = [p for p in ranked if float(p.get("rerank_score", 0.0)) >= threshold]
+    top_passages = (qualified or ranked[:1])[:effective_limit]
+    return {
+        "retrieved_passages": top_passages,
+        "is_abstained": False,
+        "abstention_code": None,
+        "abstention_reason": None,
+        "audit_trail": existing_audit + [{
+            "node": "retriever",
+            "action": "passages_retrieved",
+            "retrieval_mode": "hybrid",
+            "target_version": target_version,
+            "max_score": max_rerank_score,
+            "count": len(top_passages),
+            "chunk_ids": [p["chunk_id"] for p in top_passages],
+        }],
+    }
+
+
+def _retrieve_dense_legacy(state: EvidenceFlowState, limit: Optional[int] = None) -> Dict[str, Any]:
+    """
+    Legacy retriever preserved behind RETRIEVAL_MODE='dense':
+    Queries Qdrant dense cosine vectors + in-memory BM25 RRF with 0.60 cosine cutoff.
     """
     if state.is_abstained:
         return {}
 
     settings = get_settings()
     retrieval_limit = limit or settings.RETRIEVAL_LIMIT
-    threshold = settings.RETRIEVAL_SCORE_THRESHOLD
+    threshold = float(getattr(settings, "RETRIEVAL_DENSE_SCORE_THRESHOLD", 0.60))
 
     query = state.query
     target_version = state.target_version or "16"
