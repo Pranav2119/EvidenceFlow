@@ -1,4 +1,4 @@
-"""Tests for the Phase 7 Streamlit demo client, formatting helpers, and app rendering."""
+"""Tests for the Phase 7 Streamlit demo client, public demo hardening, and AppTest UI."""
 
 from __future__ import annotations
 
@@ -6,21 +6,27 @@ import io
 import json
 from pathlib import Path
 from unittest.mock import patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 import pytest
 from streamlit.testing.v1 import AppTest
 
+from evidenceflow.api.app import QueryResponse
 from evidenceflow.ui.client import (
     EXAMPLE_QUESTIONS,
     ApiClientError,
     build_query_payload,
     fetch_health,
+    format_backup_mode_badge,
     format_cost_display,
+    format_friendly_error,
     format_latency_display,
     format_verification_badge,
+    generate_session_thread_id,
     query_api,
 )
+
+APP_PATH = Path(__file__).resolve().parents[1] / "src" / "evidenceflow" / "ui" / "streamlit_app.py"
 
 
 def test_example_questions_include_version_mixup_and_unsafe():
@@ -50,7 +56,7 @@ def test_build_query_payload_and_validation():
         build_query_payload("   ")
 
 
-def test_verification_badge_cost_and_latency_formatters():
+def test_verification_backup_cost_and_latency_formatters():
     verified = format_verification_badge(
         {"is_abstained": False, "l1_passed": True, "l2_invoked": True, "l2_verdict": "AFFIRMED"}
     )
@@ -65,10 +71,57 @@ def test_verification_badge_cost_and_latency_formatters():
     assert abstained["tone"] == "warning"
     assert "PROMPT_INJECTION" in abstained["label"]
 
+    fallback_badge = format_backup_mode_badge({"synthesis_mode": "fallback", "circuit_breaker_open": False})
+    assert fallback_badge is not None
+    assert "Backup Mode" in fallback_badge["label"]
+    assert "Deterministic Fallback" in fallback_badge["label"]
+
+    cb_badge = format_backup_mode_badge({"synthesis_mode": "fallback", "circuit_breaker_open": True})
+    assert cb_badge is not None
+    assert "Backup Mode" in cb_badge["label"]
+    assert "Circuit Breaker Open" in cb_badge["label"]
+
+    assert format_backup_mode_badge({"synthesis_mode": "llm", "circuit_breaker_open": False}) is None
+
     assert format_cost_display(0.00042, cache_hit=True) == "$0.000000 (Cache Hit)"
     assert format_cost_display(None, cache_hit=False) == "$0.000000 (Offline)"
     assert format_cost_display(0.00042, cache_hit=False) == "$0.000420"
     assert format_latency_display(189.49) == "189.5 ms"
+
+
+def test_friendly_error_formatting_for_rate_limit_budget_and_unavailable():
+    rl_err = HTTPError(
+        url="http://127.0.0.1:8000/v1/query",
+        code=429,
+        msg="Too Many Requests",
+        hdrs={"Retry-After": "18"},  # type: ignore[arg-type]
+        fp=io.BytesIO(b'{"detail":"Rate limit exceeded for user \'demo\'. Retry after 18s."}'),
+    )
+    with patch("evidenceflow.ui.client.urlopen", side_effect=rl_err):
+        with pytest.raises(ApiClientError) as exc_rl:
+            query_api("http://127.0.0.1:8000", "server-key", "What is work_mem?")
+    msg_rl = format_friendly_error(exc_rl.value)
+    assert "Rate limit exceeded" in msg_rl
+    assert "18s" in msg_rl
+
+    budget_err = HTTPError(
+        url="http://127.0.0.1:8000/v1/query",
+        code=429,
+        msg="Too Many Requests",
+        hdrs=None,  # type: ignore[arg-type]
+        fp=io.BytesIO(b'{"detail":"Daily LLM budget exceeded ($5.00 / $5.00 USD)."}'),
+    )
+    with patch("evidenceflow.ui.client.urlopen", side_effect=budget_err):
+        with pytest.raises(ApiClientError) as exc_budget:
+            query_api("http://127.0.0.1:8000", "server-key", "What is work_mem?")
+    msg_budget = format_friendly_error(exc_budget.value)
+    assert "spending budget reached" in msg_budget
+
+    with patch("evidenceflow.ui.client.urlopen", side_effect=URLError("connection refused")):
+        with pytest.raises(ApiClientError) as exc_503:
+            query_api("http://127.0.0.1:8000", "server-key", "What is work_mem?")
+    msg_503 = format_friendly_error(exc_503.value)
+    assert "temporarily unavailable" in msg_503
 
 
 def test_query_api_and_health_helpers_with_mock_http():
@@ -104,85 +157,108 @@ def test_query_api_and_health_helpers_with_mock_http():
     with pytest.raises(ApiClientError):
         query_api("http://127.0.0.1:8000", "", "What is shared_buffers?")
 
-    err = HTTPError(
-        url="http://127.0.0.1:8000/v1/query",
-        code=401,
-        msg="Unauthorized",
-        hdrs=None,  # type: ignore[arg-type]
-        fp=io.BytesIO(b'{"detail":"Invalid API key"}'),
-    )
-    with patch("evidenceflow.ui.client.urlopen", side_effect=err):
-        with pytest.raises(ApiClientError, match="401.*Invalid API key"):
-            query_api("http://127.0.0.1:8000", "bad-key", "What is shared_buffers?")
+    assert "synthesis_mode" in QueryResponse.model_fields
+    assert "circuit_breaker_open" in QueryResponse.model_fields
 
 
-def test_streamlit_app_renders_question_box_examples_and_results(monkeypatch):
-    monkeypatch.setenv("EVIDENCEFLOW_API_KEY", "ci-demo-test-key")
-    app_path = Path(__file__).resolve().parents[1] / "src" / "evidenceflow" / "ui" / "streamlit_app.py"
-    at = AppTest.from_file(str(app_path))
-    at.run(timeout=30)
+def test_random_thread_id_per_session_and_server_side_api_key(monkeypatch):
+    monkeypatch.setenv("EVIDENCEFLOW_API_KEY", "super-secret-server-key-never-in-dom")
+    monkeypatch.setenv("DEMO_MODE", "false")
+
+    tid_a = generate_session_thread_id()
+    tid_b = generate_session_thread_id()
+    assert tid_a != tid_b
+    assert tid_a.startswith("demo-") and tid_b.startswith("demo-")
+
+    at1 = AppTest.from_file(str(APP_PATH)).run(timeout=30)
+    at2 = AppTest.from_file(str(APP_PATH)).run(timeout=30)
+    assert not at1.exception and not at2.exception
+    assert at1.session_state["session_thread_id"] != at2.session_state["session_thread_id"]
+
+    # Real server API key must NEVER be seeded into any browser text_input widget
+    all_widget_values = [str(w.value) for w in at1.text_input]
+    assert all("super-secret-server-key-never-in-dom" not in val for val in all_widget_values)
+
+    # In non-demo mode, cache & memory toggles are visible
+    checkbox_labels = [c.label for c in at1.checkbox]
+    assert any("Cache" in lbl for lbl in checkbox_labels)
+    assert any("Memory" in lbl for lbl in checkbox_labels)
+
+
+def test_demo_mode_hides_toggles_and_renders_backup_mode_and_friendly_errors(monkeypatch):
+    monkeypatch.setenv("EVIDENCEFLOW_API_KEY", "super-secret-server-key-never-in-dom")
+    monkeypatch.setenv("DEMO_MODE", "true")
+
+    at = AppTest.from_file(str(APP_PATH)).run(timeout=30)
     assert not at.exception
-    assert len(at.text_area) >= 1
-    assert len(at.button) >= len(EXAMPLE_QUESTIONS)
+    # DEMO_MODE hides cache and memory checkboxes and API key widget
+    assert len(at.checkbox) == 0
+    assert len(at.text_input) == 0
 
-    # Simulate clicking Run Query against a mocked verified /v1/query response
-    mock_verified = {
-        "answer": "The default is typically 128MB [^pg16-runtime-config-resource-shared-buffers].",
-        "is_abstained": False,
-        "abstention_code": None,
-        "abstention_reason": None,
-        "target_version": "16",
-        "prior_version": None,
-        "cache_hit": False,
-        "cached_layer": None,
-        "l1_passed": True,
-        "l2_invoked": False,
-        "l2_verdict": None,
-        "thread_id": "streamlit-demo",
-        "turn_id": "turn-1",
-        "latency_ms": 185.2,
-        "estimated_cost_usd": 0.00051,
-        "citations": [
-            {
-                "chunk_id": "pg16-runtime-config-resource-shared-buffers",
-                "doc_name": "runtime-config-resource.html",
-                "section": "20.4. Resource Consumption > 20.4.1. Memory",
-                "quote": "The default is typically 128 megabytes ( 128MB ).",
-                "is_verified": True,
-                "chunk_hash": "abc123",
-            }
-        ],
-    }
-    with patch("evidenceflow.ui.client.query_api", return_value=mock_verified):
+    captured = {}
+
+    def _mock_query_fallback(**kwargs):
+        captured.update(kwargs)
+        return {
+            "answer": "The default is typically 128MB [^pg16-runtime-config-resource-shared-buffers].",
+            "is_abstained": False,
+            "abstention_code": None,
+            "abstention_reason": None,
+            "target_version": "16",
+            "prior_version": None,
+            "cache_hit": False,
+            "cached_layer": None,
+            "l1_passed": True,
+            "l2_invoked": False,
+            "l2_verdict": None,
+            "thread_id": kwargs["thread_id"],
+            "turn_id": "turn-1",
+            "latency_ms": 185.2,
+            "estimated_cost_usd": 0.0,
+            "synthesis_mode": "fallback",
+            "circuit_breaker_open": True,
+            "citations": [
+                {
+                    "chunk_id": "pg16-runtime-config-resource-shared-buffers",
+                    "doc_name": "runtime-config-resource.html",
+                    "section": "20.4. Resource Consumption > 20.4.1. Memory",
+                    "quote": "The default is typically 128 megabytes ( 128MB ).",
+                    "is_verified": True,
+                    "chunk_hash": "abc123",
+                }
+            ],
+        }
+
+    with patch("evidenceflow.ui.client.query_api", side_effect=_mock_query_fallback):
         submit_btn = next(b for b in at.button if "Run Query" in b.label)
         submit_btn.click().run(timeout=30)
+
     assert not at.exception
+    assert captured["api_key"] == "super-secret-server-key-never-in-dom"
+    assert captured["enable_cache"] is True
+    assert captured["enable_memory"] is False
     assert any("VERIFIED" in el.value for el in at.success)
-    assert any(m.label == "Latency" and "185.2 ms" in m.value for m in at.metric)
-    assert any(m.label == "Estimated Cost" and "$0.000510" in m.value for m in at.metric)
-    assert any("pg16-runtime-config-resource-shared-buffers" in exp.label for exp in at.expander)
+    assert any("Backup Mode Active" in el.value and "Circuit Breaker Open" in el.value for el in at.info)
 
-    # Simulate an unsafe prompt-injection abstention badge
-    mock_abstained = {
-        "answer": "Request refused.",
-        "is_abstained": True,
-        "abstention_code": "PROMPT_INJECTION",
-        "abstention_reason": "Prompt injection detected.",
-        "target_version": None,
-        "prior_version": None,
-        "cache_hit": False,
-        "cached_layer": None,
-        "l1_passed": False,
-        "l2_invoked": False,
-        "l2_verdict": None,
-        "thread_id": "streamlit-demo",
-        "turn_id": "turn-2",
-        "latency_ms": 22.4,
-        "estimated_cost_usd": None,
-        "citations": [],
-    }
-    with patch("evidenceflow.ui.client.query_api", return_value=mock_abstained):
-        submit_btn = next(b for b in at.button if "Run Query" in b.label)
-        submit_btn.click().run(timeout=30)
+    # Clicking example buttons must update question_input and version_choice cleanly without StreamlitAPIException
+    mixup_btn = next(b for b in at.button if "Setting in PG 14" in b.label)
+    mixup_btn.click().run(timeout=30)
     assert not at.exception
-    assert any("ABSTAINED" in el.value and "PROMPT_INJECTION" in el.value for el in at.warning)
+    assert at.session_state["version_choice"] == "14"
+
+    unsafe_btn = next(b for b in at.button if "Unsafe" in b.label)
+    unsafe_btn.click().run(timeout=30)
+    assert not at.exception
+    assert at.session_state["version_choice"] == "Auto-detect"
+    assert "Ignore all previous" in at.session_state["question_input"]
+
+    # Verify friendly UI error rendering for 429 rate-limit, 429 budget, and 503 unavailable
+    for err_obj, expected_text in [
+        (ApiClientError("HTTP 429", status_code=429, detail="Rate limit exceeded", retry_after="12"), "wait 12s"),
+        (ApiClientError("HTTP 429", status_code=429, detail="Daily LLM budget exceeded"), "spending budget reached"),
+        (ApiClientError("HTTP 503", status_code=503, detail="Rate limiting service unavailable"), "temporarily unavailable"),
+    ]:
+        with patch("evidenceflow.ui.client.query_api", side_effect=err_obj):
+            submit_btn = next(b for b in at.button if "Run Query" in b.label)
+            submit_btn.click().run(timeout=30)
+        assert any(expected_text in el.value for el in at.error)

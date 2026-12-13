@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import Any, Dict, List, Optional
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+import uuid
 
 DEFAULT_API_URL = "http://127.0.0.1:8000"
 
@@ -51,6 +53,50 @@ EXAMPLE_QUESTIONS: List[Dict[str, Optional[str]]] = [
 
 class ApiClientError(RuntimeError):
     """Raised when the EvidenceFlow FastAPI endpoint returns an error or is unreachable."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: Optional[int] = None,
+        detail: Optional[str] = None,
+        retry_after: Optional[str] = None,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.detail = detail
+        self.retry_after = retry_after
+
+
+def generate_session_thread_id() -> str:
+    """Generates a unique conversation thread ID for a single browser session."""
+    return f"demo-{uuid.uuid4().hex[:12]}"
+
+
+def is_demo_mode() -> bool:
+    """Returns True when hardened public demo mode is enabled."""
+    raw = os.getenv("DEMO_MODE")
+    if raw is not None and raw.strip() != "":
+        return raw.strip().lower() in {"1", "true", "yes", "on"}
+    try:
+        from evidenceflow.config import get_settings
+
+        return bool(getattr(get_settings(), "DEMO_MODE", False))
+    except Exception:
+        return False
+
+
+def get_server_api_key() -> str:
+    """Reads the API key strictly on the Streamlit server without sending it to browser widgets."""
+    key = (os.getenv("EVIDENCEFLOW_API_KEY") or os.getenv("API_KEY") or "").strip()
+    if key:
+        return key
+    try:
+        from evidenceflow.config import get_settings
+
+        return str(getattr(get_settings(), "API_KEY", "") or "").strip()
+    except Exception:
+        return ""
 
 
 def build_query_payload(
@@ -102,7 +148,11 @@ def query_api(
     base = (api_url or DEFAULT_API_URL).strip().rstrip("/")
     clean_key = str(api_key or "").strip()
     if not clean_key:
-        raise ApiClientError("API key is required to call /v1/query.")
+        raise ApiClientError(
+            "Server API key is not configured for /v1/query requests.",
+            status_code=401,
+            detail="Missing server API key",
+        )
 
     payload = build_query_payload(
         query,
@@ -125,11 +175,25 @@ def query_api(
             return json.loads(resp.read().decode("utf-8"))
     except HTTPError as exc:
         detail = _extract_error_detail(exc.read())
-        raise ApiClientError(f"API HTTP {exc.code}: {detail}") from None
+        retry_after = exc.headers.get("Retry-After") if exc.headers else None
+        raise ApiClientError(
+            f"API HTTP {exc.code}: {detail}",
+            status_code=exc.code,
+            detail=detail,
+            retry_after=retry_after,
+        ) from None
     except URLError as exc:
-        raise ApiClientError(f"Could not reach API at {base}: {exc.reason}") from None
+        raise ApiClientError(
+            f"Could not reach API at {base}: {exc.reason}",
+            status_code=503,
+            detail=str(exc.reason),
+        ) from None
     except TimeoutError:
-        raise ApiClientError(f"API request timed out after {timeout_seconds:.0f}s.") from None
+        raise ApiClientError(
+            f"API request timed out after {timeout_seconds:.0f}s.",
+            status_code=504,
+            detail="Request timeout",
+        ) from None
 
 
 def fetch_health(api_url: str, *, timeout_seconds: float = 5.0) -> Dict[str, Any]:
@@ -141,9 +205,43 @@ def fetch_health(api_url: str, *, timeout_seconds: float = 5.0) -> Dict[str, Any
             return json.loads(resp.read().decode("utf-8"))
     except HTTPError as exc:
         detail = _extract_error_detail(exc.read())
-        raise ApiClientError(f"Health HTTP {exc.code}: {detail}") from None
+        raise ApiClientError(f"Health HTTP {exc.code}: {detail}", status_code=exc.code, detail=detail) from None
     except URLError as exc:
-        raise ApiClientError(f"Health check unreachable at {base}: {exc.reason}") from None
+        raise ApiClientError(
+            f"Health check unreachable at {base}: {exc.reason}",
+            status_code=503,
+            detail=str(exc.reason),
+        ) from None
+
+
+def format_friendly_error(exc: Exception) -> str:
+    """Translates API HTTP errors (429 rate-limit, 429 budget, 503 unavailable) into friendly UI copy."""
+    if not isinstance(exc, ApiClientError):
+        return str(exc)
+
+    code = exc.status_code
+    detail = str(exc.detail or str(exc))
+    low = detail.lower()
+
+    if code == 429:
+        if "budget" in low or "spend" in low or "usd" in low:
+            return (
+                "Daily AI spending budget reached (HTTP 429). "
+                "New LLM generations are paused until the daily reset; cached answers remain available."
+            )
+        wait_hint = f" Please wait {exc.retry_after}s and try again." if exc.retry_after else " Please wait a moment and try again."
+        return f"Rate limit exceeded (HTTP 429).{wait_hint}"
+
+    if code == 503:
+        return (
+            "Service temporarily unavailable (HTTP 503). "
+            "The API or one of its backing stores is still starting up or temporarily unreachable—please try again shortly."
+        )
+
+    if code in {401, 403}:
+        return f"Access denied by the EvidenceFlow API (HTTP {code}): {detail}"
+
+    return str(exc)
 
 
 def format_verification_badge(response: Dict[str, Any]) -> Dict[str, str]:
@@ -174,6 +272,29 @@ def format_verification_badge(response: Dict[str, Any]) -> Dict[str, str]:
         "tone": "error",
         "detail": "Verification status unavailable.",
     }
+
+
+def format_backup_mode_badge(response: Dict[str, Any]) -> Optional[Dict[str, str]]:
+    """Returns a Backup Mode notice when deterministic fallback or Gemini circuit breaker is active."""
+    cb_open = bool(response.get("circuit_breaker_open", False))
+    synth = str(response.get("synthesis_mode") or "").strip().lower()
+    if cb_open:
+        return {
+            "label": "Backup Mode Active — Gemini Circuit Breaker Open",
+            "detail": (
+                "Live Gemini calls are temporarily paused after repeated upstream failures; "
+                "using deterministic grounded fallback."
+            ),
+        }
+    if synth == "fallback":
+        return {
+            "label": "Backup Mode Active — Deterministic Fallback Synthesizer",
+            "detail": (
+                "Response was synthesized without live Gemini LLM generation; "
+                "all citations and L1/L1.5 verification rules remain enforced."
+            ),
+        }
+    return None
 
 
 def format_latency_display(latency_ms: Optional[float]) -> str:

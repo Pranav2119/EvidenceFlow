@@ -8,11 +8,17 @@
 
 **EvidenceFlow AI** is an inspectable, verification-first RAG system for versioned PostgreSQL technical questions (versions 14, 15, and 16).
 
-> [!IMPORTANT]
-> **Verified Baseline Highlights (Phase 5 Hybrid + Phase 7 API/UI):**
-> - **Dev 40 (`Gemini OFF`, 3-rep + warm-up):** **40/40 (100.0%)** decision accuracy, **24/24 (100.0%)** expected-value presence, **0.0%** unexpected answers, **284.0 ms** median latency. (**Gemini ON:** **39/40 (97.5%)** decision accuracy, **100.0%** value accuracy, `1` partial-question wording issue on `d22`.)
-> - **Frozen 20 (`Gemini OFF`, 3-rep + warm-up):** **20/20 (100.0%)** decision accuracy, **13/13 (100.0%)** expected-value presence, **0.0%** unexpected answers, **210.7 ms** median latency. (**Gemini ON:** **19/20 (95.0%)** decision accuracy, **0/7 (0.0%)** unexpected answers.)
-> - **Clean Unseen 50 ([benchmark_fresh_unseen_50.json](data/benchmarks/benchmark_fresh_unseen_50.json)):** **97.30% Recall@1**, **100.0% Recall@5**, **0.9865 MRR**, **0.0% (0/13)** unexpected answers; with **Gemini ON (`gemini-3.5-flash-lite`)**, **94.0%** decision accuracy and **90.0%** qualifier preservation. See [baselines/README.md](baselines/README.md) and [docs/known-limitations.md](docs/known-limitations.md).
+## Clean Unseen Benchmark Results (`benchmark_fresh_unseen_50.json`, 50 Cases)
+
+All percentages below show exact counts on the clean, non-overlapping 50-case test set (`37` answerable cases, `13` expected refusals, `10` qualifier-bearing cases; zero tuning performed on this set):
+
+| Configuration | Decision Accuracy | Answerable Coverage | Retrieval R@1 | Retrieval R@5 | MRR | Qualifier Pres. | Unexpected Answers | Median / P95 Latency |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Legacy Dense (`0.60`, Offline, 3-rep)** | 68.0% (34/50) | 56.8% (21/37) | 86.5% (32/37) | 89.2% (33/37) | 0.8784 | 30.0% (3/10) | 0.0% (0/13) | 174.3 / 464.3 ms |
+| **Hybrid Option 4 (`0.35`, Offline, 3-rep)** | 74.0% (37/50) | 64.9% (24/37) | **97.3%** (36/37) | **100.0%** (37/37) | **0.9865** | 30.0% (3/10) | 0.0% (0/13) | **120.5** / 1144.7 ms |
+| **Hybrid Option 4 (`0.35`, Gemini ON)** | **94.0%** (47/50) | **91.9%** (34/37) | **97.3%** (36/37) | **100.0%** (37/37) | **0.9865** | **90.0%** (9/10) | 0.0% (0/13) | 1034.6 / 4540.5 ms |
+
+See [baselines/README.md](baselines/README.md) and [docs/known-limitations.md](docs/known-limitations.md) for per-category breakdowns, historical baselines, and known limitations.
 
 The production path combines:
 1. **Input Guardrails & Thread Isolation**: Blocks prompt injections, unsupported versions, and off-domain inputs before retrieval, while binding HTTP `thread_id` ownership in a dedicated non-evicting Redis instance (`redis-security`).
@@ -98,7 +104,23 @@ With the FastAPI service running (via `docker compose up -d --wait` or `uv run u
 uv sync --frozen
 uv run streamlit run src/evidenceflow/ui/streamlit_app.py
 ```
-Open `http://127.0.0.1:8501` to ask questions or click built-in examples (normal, **version-mixup**, and **unsafe prompt-injection** cases), inspect the **VERIFIED / ABSTAINED badge**, view expandable cited sources and SHA-256 hashes, and track per-request latency and cost.
+For public or shared demo hosting, set `DEMO_MODE=true` in the Streamlit process environment so the API key stays strictly server-side, cache/memory toggles are hidden, and each browser session receives an isolated random `thread_id`.
+
+Open `http://127.0.0.1:8501` to ask questions or click built-in examples (normal, **version-mixup**, and **unsafe prompt-injection** cases), inspect the **VERIFIED / ABSTAINED** and **Backup Mode** badges, view expandable cited sources with SHA-256 hashes, and monitor per-request latency and cost.
+
+### Demo Screenshots
+
+**Verified grounded answer with cache hit ($0 cost) and expandable source citation:**
+
+![EvidenceFlow Verified Answer Demo](docs/images/demo-verified-answer.png)
+
+**Security guardrail blocking prompt injection before retrieval:**
+
+![EvidenceFlow Prompt Injection Abstention](docs/images/demo-abstained-unsafe.png)
+
+**Version-mixup guardrail catching a PostgreSQL 16 parameter queried against PostgreSQL 14:**
+
+![EvidenceFlow Version Mixup Abstention](docs/images/demo-version-mixup.png)
 
 ---
 

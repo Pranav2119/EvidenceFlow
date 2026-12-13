@@ -13,9 +13,14 @@ from evidenceflow.ui.client import (
     DEFAULT_API_URL,
     EXAMPLE_QUESTIONS,
     ApiClientError,
+    format_backup_mode_badge,
     format_cost_display,
+    format_friendly_error,
     format_latency_display,
     format_verification_badge,
+    generate_session_thread_id,
+    get_server_api_key,
+    is_demo_mode,
 )
 
 load_dotenv(override=False)
@@ -23,8 +28,11 @@ load_dotenv(override=False)
 VERSION_OPTIONS = ["Auto-detect", "16", "15", "14"]
 
 
-def _initial_api_key() -> str:
-    return (os.getenv("EVIDENCEFLOW_API_KEY") or os.getenv("API_KEY") or "").strip()
+def _select_example(example: Dict[str, Optional[str]]) -> None:
+    """Apply an example prompt and version scope cleanly prior to widget rerun."""
+    st.session_state["question_input"] = example.get("query") or ""
+    ver = example.get("version")
+    st.session_state["version_choice"] = ver if ver in {"14", "15", "16"} else "Auto-detect"
 
 
 def _render_result(result: Dict[str, Any]) -> None:
@@ -36,20 +44,25 @@ def _render_result(result: Dict[str, Any]) -> None:
     else:
         st.error(f"**{badge['label']}** — {badge['detail']}")
 
+    backup_badge = format_backup_mode_badge(result)
+    if backup_badge is not None:
+        st.info(f"**{backup_badge['label']}** — {backup_badge['detail']}")
+
     col1, col2, col3, col4 = st.columns(4)
     col1.metric("Latency", format_latency_display(result.get("latency_ms")))
+    is_cache_hit = bool(result.get("cache_hit", False))
+    cost_label = format_cost_display(result.get("estimated_cost_usd"), cache_hit=is_cache_hit)
     col2.metric(
         "Estimated Cost",
-        format_cost_display(
-            result.get("estimated_cost_usd"),
-            cache_hit=bool(result.get("cache_hit", False)),
-        ),
+        "$0.000000" if is_cache_hit else cost_label,
+        delta="Cache Hit ($0)" if is_cache_hit else None,
+        help=cost_label,
     )
     target_ver = result.get("target_version") or "Auto"
     if result.get("prior_version"):
         target_ver = f"{result['prior_version']} vs {target_ver}"
     col3.metric("PG Version", str(target_ver))
-    cache_label = f"HIT ({result.get('cached_layer') or 'L1'})" if result.get("cache_hit") else "MISS"
+    cache_label = f"HIT ({result.get('cached_layer') or 'L1'})" if is_cache_hit else "MISS"
     col4.metric("Cache", cache_label)
 
     st.subheader("Answer")
@@ -85,12 +98,10 @@ def main() -> None:
         layout="wide",
     )
 
-    st.title("EvidenceFlow AI — Inspectable PostgreSQL RAG")
-    st.caption(
-        "Calls the local FastAPI `/v1/query` endpoint with hybrid Qdrant retrieval, cross-encoder reranking, "
-        "L1/L1.5 citation & value verification, and fail-closed guardrails."
-    )
+    demo_mode = is_demo_mode()
 
+    if "session_thread_id" not in st.session_state:
+        st.session_state["session_thread_id"] = generate_session_thread_id()
     if "question_input" not in st.session_state:
         st.session_state["question_input"] = EXAMPLE_QUESTIONS[0]["query"] or ""
     if "version_choice" not in st.session_state:
@@ -100,18 +111,41 @@ def main() -> None:
     if "last_error" not in st.session_state:
         st.session_state["last_error"] = None
 
+    st.title("EvidenceFlow AI — Inspectable PostgreSQL RAG")
+    st.caption(
+        "Calls the FastAPI `/v1/query` endpoint with hybrid Qdrant retrieval, cross-encoder reranking, "
+        "L1/L1.5 citation & value verification, and fail-closed guardrails."
+    )
+
+    api_url = (os.getenv("EVIDENCEFLOW_API_URL") or DEFAULT_API_URL).strip()
+    api_key_override = ""
+    enable_cache = True
+    enable_memory = False
+    thread_id = st.session_state["session_thread_id"]
+
     with st.sidebar:
-        st.header("API Connection")
-        api_url = st.text_input(
-            "FastAPI Base URL",
-            value=os.getenv("EVIDENCEFLOW_API_URL", DEFAULT_API_URL),
+        st.header("Query Options")
+        st.selectbox(
+            "Target PostgreSQL Version",
+            options=VERSION_OPTIONS,
+            key="version_choice",
         )
-        api_key = st.text_input(
-            "X-API-Key",
-            value=_initial_api_key(),
-            type="password",
-            help="Loaded automatically from API_KEY / EVIDENCEFLOW_API_KEY if set in .env.",
-        )
+        if not demo_mode:
+            enable_cache = st.checkbox("Enable Redis Scoped Cache", value=True)
+            enable_memory = st.checkbox("Enable Neo4j Conversational Memory", value=False)
+            thread_id = st.text_input("Thread ID", value=st.session_state["session_thread_id"])
+            st.divider()
+            st.header("API Connection")
+            api_url = st.text_input("FastAPI Base URL", value=api_url)
+            api_key_override = st.text_input(
+                "API Key Override (optional)",
+                value="",
+                type="password",
+                help="Server-side API_KEY / EVIDENCEFLOW_API_KEY is used automatically and never sent to the browser.",
+            )
+        else:
+            st.info("Public Demo Mode active (server-managed API key; fixed safe cache/memory defaults).")
+
         if st.button("Check /health"):
             try:
                 health = ui_client.fetch_health(api_url)
@@ -120,26 +154,19 @@ def main() -> None:
                 else:
                     st.warning(f"API degraded: {health}")
             except ApiClientError as exc:
-                st.error(str(exc))
-
-        st.divider()
-        st.header("Query Options")
-        st.selectbox(
-            "Target PostgreSQL Version",
-            options=VERSION_OPTIONS,
-            key="version_choice",
-        )
-        enable_cache = st.checkbox("Enable Redis Scoped Cache", value=True)
-        enable_memory = st.checkbox("Enable Neo4j Conversational Memory", value=False)
-        thread_id = st.text_input("Thread ID (optional)", value="streamlit-demo")
+                st.error(format_friendly_error(exc))
 
     st.markdown("**Try an example question** (includes a version-mixup and an unsafe prompt-injection probe):")
     btn_cols = st.columns(3)
     for idx, ex in enumerate(EXAMPLE_QUESTIONS):
         col = btn_cols[idx % 3]
-        if col.button(ex["label"] or f"Example {idx + 1}", key=f"ex_{idx}", use_container_width=True):
-            st.session_state["question_input"] = ex["query"] or ""
-            st.session_state["version_choice"] = ex["version"] if ex["version"] in {"14", "15", "16"} else "Auto-detect"
+        col.button(
+            ex["label"] or f"Example {idx + 1}",
+            key=f"ex_{idx}",
+            use_container_width=True,
+            on_click=_select_example,
+            args=(ex,),
+        )
 
     with st.form("query_form", clear_on_submit=False):
         query_text = st.text_area(
@@ -154,11 +181,12 @@ def main() -> None:
         selected_version: Optional[str] = (
             None if st.session_state["version_choice"] == "Auto-detect" else st.session_state["version_choice"]
         )
+        effective_key = api_key_override.strip() or get_server_api_key()
         with st.spinner("Querying /v1/query..."):
             try:
                 response = ui_client.query_api(
                     api_url=api_url,
-                    api_key=api_key,
+                    api_key=effective_key,
                     query=query_text,
                     version=selected_version,
                     thread_id=thread_id,
@@ -168,7 +196,7 @@ def main() -> None:
                 st.session_state["last_result"] = response
                 st.session_state["last_error"] = None
             except (ApiClientError, ValueError) as exc:
-                st.session_state["last_error"] = str(exc)
+                st.session_state["last_error"] = format_friendly_error(exc)
 
     if st.session_state.get("last_error"):
         st.error(st.session_state["last_error"])
