@@ -47,6 +47,7 @@ def create_redis_client(
     redis_url: Optional[str] = None,
     *,
     require_redis: bool = False,
+    password: Optional[str] = None,
 ) -> Optional[Any]:
     """
     Creates and pings a pooled Redis client.
@@ -59,7 +60,14 @@ def create_redis_client(
 
     settings = get_settings()
     url = redis_url or getattr(settings, "REDIS_URL", "redis://localhost:6379/0")
-    password = (getattr(settings, "REDIS_PASSWORD", "") or "").strip() or None
+    if password is None:
+        sec_url = getattr(settings, "REDIS_SECURITY_URL", None)
+        if sec_url and url == sec_url:
+            password = (getattr(settings, "REDIS_SECURITY_PASSWORD", "") or "").strip() or None
+        else:
+            password = (getattr(settings, "REDIS_PASSWORD", "") or "").strip() or None
+    else:
+        password = password.strip() or None
     env = (os.getenv("APP_ENV") or getattr(settings, "APP_ENV", "development") or "").strip().lower()
     must_connect = require_redis or env in {"production", "prod"}
 

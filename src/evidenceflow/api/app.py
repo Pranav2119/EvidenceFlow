@@ -77,14 +77,30 @@ class QueryResponse(BaseModel):
     citations: List[CitationResponse] = Field(default_factory=list)
 
 
-class ThreadOwnershipStore:
-    """Binds thread_id -> user_id in Redis (with in-process fallback) for per-user isolation."""
+_UNSET = object()
 
-    def __init__(self, redis_client: Optional[Any] = None, prefix: str = "evidenceflow:thread_owner") -> None:
-        self._redis = redis_client
+
+class ThreadOwnershipStore:
+    """Binds thread_id -> user_id in dedicated non-evicting Redis with TTL; fails closed if unavailable."""
+
+    def __init__(
+        self,
+        redis_client: Any = _UNSET,
+        prefix: str = "evidenceflow:thread_owner",
+        ttl_seconds: Optional[int] = None,
+    ) -> None:
+        settings = get_settings()
+        if redis_client is _UNSET:
+            if getattr(settings, "REDIS_ENABLED", True):
+                sec_url = getattr(settings, "REDIS_SECURITY_URL", None) or getattr(settings, "REDIS_URL", None)
+                self._redis = create_redis_client(sec_url, require_redis=False)
+            else:
+                self._redis = None
+        else:
+            self._redis = redis_client
         self._prefix = prefix
-        self._lock = threading.RLock()
-        self._owners: Dict[str, str] = {}
+        default_ttl = int(getattr(settings, "THREAD_OWNERSHIP_TTL_SECONDS", 604800))
+        self.ttl_seconds = max(60, int(ttl_seconds if ttl_seconds is not None else default_ttl))
 
     def verify_or_bind(self, thread_id: str, user_id: str) -> None:
         clean_tid = thread_id.strip()
@@ -92,40 +108,37 @@ class ThreadOwnershipStore:
         if not clean_tid or not clean_uid:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid thread_id or principal.")
 
-        if self._redis is not None:
-            rkey = f"{self._prefix}:{clean_tid}"
-            try:
-                was_set = bool(self._redis.set(rkey, clean_uid, nx=True))
-                if was_set:
-                    return
-                owner = self._redis.get(rkey)
-                if owner and str(owner) != clean_uid:
-                    raise HTTPException(
-                        status_code=status.HTTP_403_FORBIDDEN,
-                        detail="Access denied: thread belongs to another user.",
-                    )
-                return
-            except HTTPException:
-                raise
-            except Exception as exc:
-                settings = get_settings()
-                env = (os.getenv("APP_ENV") or getattr(settings, "APP_ENV", "development") or "").strip().lower()
-                if env in {"production", "prod"}:
-                    raise HTTPException(
-                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                        detail="Thread isolation backend unavailable.",
-                    ) from exc
-                logger.warning("Redis thread ownership check degraded (%s); using local lock map.", exc)
+        if self._redis is None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Thread isolation backend unavailable.",
+            )
 
-        with self._lock:
-            owner = self._owners.get(clean_tid)
-            if owner is None:
-                self._owners[clean_tid] = clean_uid
-            elif owner != clean_uid:
+        rkey = f"{self._prefix}:{clean_tid}"
+        try:
+            was_set = bool(self._redis.set(rkey, clean_uid, nx=True, ex=self.ttl_seconds))
+            if was_set:
+                return
+            owner = self._redis.get(rkey)
+            if owner and str(owner) != clean_uid:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Access denied: thread belongs to another user.",
                 )
+            if not owner:
+                # Key expired between SET NX and GET; bind cleanly with TTL
+                self._redis.set(rkey, clean_uid, ex=self.ttl_seconds)
+            else:
+                self._redis.expire(rkey, self.ttl_seconds)
+            return
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.warning("Redis thread ownership check failed (%s); refusing request.", exc)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Thread isolation backend unavailable.",
+            ) from exc
 
 
 def default_health_check() -> Dict[str, str]:
@@ -168,7 +181,7 @@ def default_health_check() -> Dict[str, str]:
         logger.warning("Health check failed for neo4j: %s", exc)
         checks["neo4j"] = "unavailable"
 
-    # 4. Redis
+    # 4. Redis (Cache & Security)
     try:
         r = create_redis_client(getattr(settings, "REDIS_URL", None), require_redis=True)
         if r is None:
@@ -179,6 +192,18 @@ def default_health_check() -> Dict[str, str]:
     except Exception as exc:
         logger.warning("Health check failed for redis: %s", exc)
         checks["redis"] = "unavailable"
+
+    try:
+        sec_url = getattr(settings, "REDIS_SECURITY_URL", None) or getattr(settings, "REDIS_URL", None)
+        r_sec = create_redis_client(sec_url, require_redis=True)
+        if r_sec is None:
+            checks["redis_security"] = "unavailable"
+        else:
+            r_sec.ping()
+            checks["redis_security"] = "ok"
+    except Exception as exc:
+        logger.warning("Health check failed for redis_security: %s", exc)
+        checks["redis_security"] = "unavailable"
 
     return checks
 
@@ -201,12 +226,19 @@ def create_app(
 ) -> FastAPI:
     """Builds the EvidenceFlow FastAPI application with injectable dependencies for clean testing."""
     cfg_fn = settings_provider or get_settings
-    validate_api_startup_security(cfg_fn())
+    startup_cfg = cfg_fn()
+    validate_api_startup_security(startup_cfg)
+
+    env_val = str(getattr(startup_cfg, "APP_ENV", os.getenv("APP_ENV", "development")) or "").strip().lower()
+    is_prod = env_val in {"production", "prod"}
 
     app = FastAPI(
         title="EvidenceFlow AI API",
         version="0.2.0",
         description="Inspectable versioned RAG API with Redis cache, API key auth, and per-user rate limiting.",
+        docs_url=None if is_prod else "/docs",
+        redoc_url=None if is_prod else "/redoc",
+        openapi_url=None if is_prod else "/openapi.json",
     )
 
     _limiter_holder: Dict[str, Optional[RedisRateLimiter]] = {"instance": rate_limiter}
@@ -232,8 +264,10 @@ def create_app(
             settings = cfg_fn()
             redis_client = None
             if getattr(settings, "REDIS_ENABLED", True):
-                redis_client = create_redis_client(getattr(settings, "REDIS_URL", None), require_redis=False)
-            _thread_holder["instance"] = ThreadOwnershipStore(redis_client=redis_client)
+                sec_url = getattr(settings, "REDIS_SECURITY_URL", None) or getattr(settings, "REDIS_URL", None)
+                redis_client = create_redis_client(sec_url, require_redis=False)
+            ttl_val = getattr(settings, "THREAD_OWNERSHIP_TTL_SECONDS", 604800)
+            _thread_holder["instance"] = ThreadOwnershipStore(redis_client=redis_client, ttl_seconds=ttl_val)
         return _thread_holder["instance"]
 
     def _authenticate(

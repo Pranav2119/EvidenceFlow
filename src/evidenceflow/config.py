@@ -86,7 +86,7 @@ class Settings(BaseSettings):
         description="PostgreSQL database name",
     )
     POSTGRES_HOST: str = Field(
-        default="localhost",
+        default="127.0.0.1",
         description="PostgreSQL host",
     )
     POSTGRES_PORT: int = Field(
@@ -112,7 +112,7 @@ class Settings(BaseSettings):
 
     # --- Qdrant Vector Store Settings (Dense + Sparse Hybrid) ---
     QDRANT_HOST: str = Field(
-        default="localhost",
+        default="127.0.0.1",
         description="Qdrant host",
     )
     QDRANT_PORT: int = Field(
@@ -123,6 +123,10 @@ class Settings(BaseSettings):
         default=6334,
         description="Qdrant gRPC port for high-throughput vector queries",
     )
+    QDRANT_API_KEY: str = Field(
+        default="",
+        description="Optional Qdrant API key for authenticated vector store access",
+    )
 
     @computed_field
     @property
@@ -132,7 +136,7 @@ class Settings(BaseSettings):
 
     # --- Neo4j Graph Database Settings (Conversational Memory & Contradictions) ---
     NEO4J_URI: str = Field(
-        default="bolt://localhost:7687",
+        default="bolt://127.0.0.1:7687",
         description="Neo4j Bolt binary protocol URI",
     )
     NEO4J_USER: str = Field(
@@ -144,14 +148,14 @@ class Settings(BaseSettings):
         description="Neo4j password",
     )
 
-    # --- Redis Settings (Scoped Cache & API Rate Limiting) ---
+    # --- Redis Settings (Scoped Cache vs. Isolated Non-Evicting Security Store) ---
     REDIS_URL: str = Field(
-        default="redis://localhost:6379/0",
-        description="Redis connection URL for ScopedCacheManager and FastAPI rate limiting",
+        default="redis://127.0.0.1:6379/0",
+        description="Redis connection URL for ScopedCacheManager (allkeys-lru)",
     )
     REDIS_PASSWORD: str = Field(
         default="evidenceflow_redis_secret",
-        description="Redis password used when connecting to Redis",
+        description="Redis password used when connecting to the cache Redis instance",
     )
     REDIS_CACHE_PREFIX: str = Field(
         default="evidenceflow:cache",
@@ -159,7 +163,20 @@ class Settings(BaseSettings):
     )
     REDIS_ENABLED: bool = Field(
         default=True,
-        description="Enable Redis backing for ScopedCacheManager and API rate limiting",
+        description="Enable Redis backing for ScopedCacheManager",
+    )
+    REDIS_SECURITY_URL: str = Field(
+        default="redis://127.0.0.1:6380/0",
+        description="Dedicated non-evicting Redis URL (noeviction) for rate limits and thread ownership",
+    )
+    REDIS_SECURITY_PASSWORD: str = Field(
+        default="evidenceflow_redis_security_secret",
+        description="Redis password for the isolated security Redis instance",
+    )
+    THREAD_OWNERSHIP_TTL_SECONDS: int = Field(
+        default=604800,
+        ge=60,
+        description="Expiration TTL (seconds) for per-user thread-ownership keys in Redis",
     )
 
     # --- FastAPI Authentication & Rate Limiting Settings ---
@@ -271,18 +288,35 @@ class Settings(BaseSettings):
                 )
 
         if is_prod:
-            if self.REDIS_ENABLED:
-                redis_placeholders = {
-                    "",
-                    "evidenceflow_redis_secret",
-                    "changeme",
-                    "password",
-                    "secret",
-                }
-                if (self.REDIS_PASSWORD or "").strip().lower() in redis_placeholders:
-                    raise ValueError(
-                        "Security Violation: REDIS_PASSWORD contains local-dev placeholder or is empty in production environment."
-                    )
+            redis_placeholders = {
+                "",
+                "evidenceflow_redis_secret",
+                "evidenceflow_redis_security_secret",
+                "changeme",
+                "password",
+                "secret",
+            }
+            if self.REDIS_ENABLED and (self.REDIS_PASSWORD or "").strip().lower() in redis_placeholders:
+                raise ValueError(
+                    "Security Violation: REDIS_PASSWORD contains local-dev placeholder or is empty in production environment."
+                )
+            if (self.REDIS_SECURITY_PASSWORD or "").strip().lower() in redis_placeholders:
+                raise ValueError(
+                    "Security Violation: REDIS_SECURITY_PASSWORD contains local-dev placeholder or is empty in production environment."
+                )
+
+            qdrant_placeholders = {
+                "changeme",
+                "password",
+                "secret",
+                "evidenceflow_qdrant_secret",
+                "your_qdrant_api_key_here",
+            }
+            qdrant_key = (self.QDRANT_API_KEY or "").strip()
+            if qdrant_key and (qdrant_key.lower() in qdrant_placeholders or len(qdrant_key) < 16):
+                raise ValueError(
+                    "Security Violation: QDRANT_API_KEY contains a placeholder or weak value in production environment."
+                )
 
             api_placeholders = {
                 "changeme",

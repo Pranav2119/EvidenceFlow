@@ -4,6 +4,8 @@ hardened Redis configuration, and FastAPI security/rate-limiting/health/query en
 """
 
 import hashlib
+from pathlib import Path
+import re
 from types import SimpleNamespace
 import uuid
 from fastapi.testclient import TestClient
@@ -123,6 +125,22 @@ def test_redis_down_cache_degrades_safely_and_rate_limiter_behaves_by_env(monkey
     cm.set_exact("What is shared_buffers?", "128MB", [], target_versions="16")
     assert cm.get_stats()["backend"] == "redis_unavailable"
 
+    class _InMemThreadRedis:
+        def __init__(self):
+            self._kv = {}
+
+        def set(self, key, val, nx=False, ex=None):
+            if nx and key in self._kv:
+                return False
+            self._kv[key] = val
+            return True
+
+        def get(self, key):
+            return self._kv.get(key)
+
+        def expire(self, key, ttl):
+            return key in self._kv
+
     # 2. Rate limiter in development degrades to in-memory window when Redis fails
     fake_cfg = SimpleNamespace(API_KEY="valid-secret-key-123456", API_KEYS_JSON="", APP_ENV="development", REDIS_ENABLED=False)
     monkeypatch.setenv("APP_ENV", "development")
@@ -131,7 +149,7 @@ def test_redis_down_cache_degrades_safely_and_rate_limiter_behaves_by_env(monkey
         rate_limiter=dev_limiter,
         pipeline_runner=lambda **kw: EvidenceFlowState(query=kw["query"], thread_id=kw["thread_id"], draft_answer="ok", l1_passed=True),
         settings_provider=lambda: fake_cfg,
-        thread_store=ThreadOwnershipStore(redis_client=None),
+        thread_store=ThreadOwnershipStore(redis_client=_InMemThreadRedis()),
     )
     client_dev = TestClient(app_dev)
     assert client_dev.post("/v1/query", json={"query": "shared_buffers?"}, headers={"X-API-Key": "valid-secret-key-123456"}).status_code == 200
@@ -158,7 +176,13 @@ def test_fastapi_health_check_leaks_no_internal_details():
     assert resp.status_code == 200
     body = resp.json()
     assert body["status"] == "ok"
-    assert body["checks"] == {"postgres": "ok", "qdrant": "ok", "neo4j": "ok", "redis": "ok"}
+    assert body["checks"] == {
+        "postgres": "ok",
+        "qdrant": "ok",
+        "neo4j": "ok",
+        "redis": "ok",
+        "redis_security": "ok",
+    }
 
     # Even if an internal check contains hostnames, passwords, or exception strings, /health must sanitize it
     app_bad = create_app(
@@ -167,6 +191,7 @@ def test_fastapi_health_check_leaks_no_internal_details():
             "qdrant": "error: http://10.0.1.99:6333 internal secret timeout",
             "neo4j": "ok",
             "redis": "WRONGPASS invalid username-password pair",
+            "redis_security": "ok",
         }
     )
     resp_bad = TestClient(app_bad).get("/health")
@@ -174,7 +199,13 @@ def test_fastapi_health_check_leaks_no_internal_details():
     raw_text = resp_bad.text
     assert resp_bad.json() == {
         "status": "degraded",
-        "checks": {"postgres": "ok", "qdrant": "unavailable", "neo4j": "ok", "redis": "unavailable"},
+        "checks": {
+            "postgres": "ok",
+            "qdrant": "unavailable",
+            "neo4j": "ok",
+            "redis": "unavailable",
+            "redis_security": "ok",
+        },
     }
     assert "10.0.1.99" not in raw_text
     assert "WRONGPASS" not in raw_text
@@ -321,7 +352,7 @@ def test_fastapi_max_query_length_thread_isolation_and_no_stack_traces():
 
 
 def test_production_refuses_placeholder_api_key_and_redis_password():
-    # Settings refuses placeholder API_KEY and placeholder REDIS_PASSWORD in production
+    # Settings refuses placeholder API_KEY and placeholder REDIS_PASSWORD / REDIS_SECURITY_PASSWORD in production
     with pytest.raises(ValueError, match="API_KEY"):
         Settings(
             APP_ENV="production",
@@ -330,6 +361,7 @@ def test_production_refuses_placeholder_api_key_and_redis_password():
             NEO4J_PASSWORD="strong_neo4j_password_123",
             MCP_AUTH_SECRET="strong_mcp_signing_secret_123456",
             REDIS_PASSWORD="strong_redis_password_123456",
+            REDIS_SECURITY_PASSWORD="strong_sec_redis_password_123456",
             API_KEY="changeme",
         )
 
@@ -341,6 +373,19 @@ def test_production_refuses_placeholder_api_key_and_redis_password():
             NEO4J_PASSWORD="strong_neo4j_password_123",
             MCP_AUTH_SECRET="strong_mcp_signing_secret_123456",
             REDIS_PASSWORD="evidenceflow_redis_secret",
+            REDIS_SECURITY_PASSWORD="strong_sec_redis_password_123456",
+            API_KEY="valid-prod-api-key-123456",
+        )
+
+    with pytest.raises(ValueError, match="REDIS_SECURITY_PASSWORD"):
+        Settings(
+            APP_ENV="production",
+            POSTGRES_PASSWORD="strong_pg_password_123",
+            POSTGRES_APP_PASSWORD="strong_app_password_123",
+            NEO4J_PASSWORD="strong_neo4j_password_123",
+            MCP_AUTH_SECRET="strong_mcp_signing_secret_123456",
+            REDIS_PASSWORD="strong_redis_password_123456",
+            REDIS_SECURITY_PASSWORD="evidenceflow_redis_security_secret",
             API_KEY="valid-prod-api-key-123456",
         )
 
@@ -377,3 +422,262 @@ def test_full_end_to_end_v1_query_call(monkeypatch):
     assert data["l1_passed"] is True
     assert "128" in data["answer"]
     assert any(c["is_verified"] for c in data["citations"])
+
+
+def test_security_redis_isolated_from_cache_redis_and_noeviction():
+    """Security keys (rate limits & thread ownership) use dedicated non-evicting Redis separate from allkeys-lru cache."""
+    settings = get_settings()
+    assert settings.REDIS_URL != settings.REDIS_SECURITY_URL
+
+    cache_client = create_redis_client(settings.REDIS_URL, require_redis=True)
+    sec_client = create_redis_client(settings.REDIS_SECURITY_URL, require_redis=True)
+    assert cache_client is not None and sec_client is not None
+
+    cache_policy = cache_client.config_get("maxmemory-policy").get("maxmemory-policy")
+    sec_policy = sec_client.config_get("maxmemory-policy").get("maxmemory-policy")
+    assert cache_policy == "allkeys-lru"
+    assert sec_policy == "noeviction"
+
+    # Rate limiter default client must connect to security Redis, not cache Redis
+    api_key = "isolated-sec-key-12345678"
+    marker = uuid.uuid4().hex[:8]
+    limiter = RedisRateLimiter(limit=5, window_seconds=60, prefix=f"evidenceflow:test:iso_rl:{marker}")
+    thread_store = ThreadOwnershipStore(prefix=f"evidenceflow:test:iso_th:{marker}")
+    fake_cfg = SimpleNamespace(API_KEY=api_key, API_KEYS_JSON="", APP_ENV="development", REDIS_ENABLED=True)
+
+    app = create_app(
+        rate_limiter=limiter,
+        thread_store=thread_store,
+        pipeline_runner=lambda **kw: EvidenceFlowState(query=kw["query"], thread_id=kw["thread_id"], draft_answer="ok", l1_passed=True),
+        settings_provider=lambda: fake_cfg,
+    )
+    try:
+        resp = TestClient(app).post(
+            "/v1/query",
+            json={"query": "shared_buffers?", "thread_id": f"iso-thread-{marker}"},
+            headers={"X-API-Key": api_key},
+        )
+        assert resp.status_code == 200
+        assert len(list(sec_client.scan_iter(match=f"evidenceflow:test:iso_*:{marker}:*"))) >= 2
+        assert len(list(cache_client.scan_iter(match=f"evidenceflow:test:iso_*:{marker}:*"))) == 0
+    finally:
+        for k in list(sec_client.scan_iter(match=f"evidenceflow:test:iso_*:{marker}:*")):
+            sec_client.delete(k)
+
+
+def test_thread_ownership_ttl_and_refuses_when_redis_down():
+    """Thread ownership keys have TTLs, and any Redis outage during ownership checks refuses requests (503)."""
+    settings = get_settings()
+    sec_client = create_redis_client(settings.REDIS_SECURITY_URL, require_redis=True)
+    assert sec_client is not None
+    prefix = f"evidenceflow:test:ttl:{uuid.uuid4().hex[:8]}"
+    api_key = "thread-ttl-secret-key-1234"
+    fake_cfg = SimpleNamespace(
+        API_KEY=api_key,
+        API_KEYS_JSON="",
+        APP_ENV="development",
+        REDIS_ENABLED=True,
+        REDIS_SECURITY_URL=settings.REDIS_SECURITY_URL,
+        THREAD_OWNERSHIP_TTL_SECONDS=120,
+    )
+    limiter = RedisRateLimiter(redis_client=sec_client, limit=20, window_seconds=60, prefix=f"{prefix}:rl")
+    store = ThreadOwnershipStore(redis_client=sec_client, prefix=f"{prefix}:owner", ttl_seconds=120)
+    app = create_app(
+        rate_limiter=limiter,
+        thread_store=store,
+        pipeline_runner=lambda **kw: EvidenceFlowState(query=kw["query"], thread_id=kw["thread_id"], draft_answer="ok", l1_passed=True),
+        settings_provider=lambda: fake_cfg,
+    )
+    tid = f"ttl-thread-{uuid.uuid4().hex[:6]}"
+    try:
+        r = TestClient(app).post("/v1/query", json={"query": "What is wal_level?", "thread_id": tid}, headers={"X-API-Key": api_key})
+        assert r.status_code == 200
+        ttl = sec_client.ttl(f"{prefix}:owner:{tid}")
+        assert 1 <= ttl <= 120
+    finally:
+        for k in list(sec_client.scan_iter(match=f"{prefix}:*")):
+            sec_client.delete(k)
+
+    # Redis down during thread ownership check must refuse even in development mode
+    class BrokenThreadRedis:
+        def set(self, *_args, **_kwargs):
+            raise redis.exceptions.ConnectionError("security redis down")
+
+    for broken_store in (ThreadOwnershipStore(redis_client=None), ThreadOwnershipStore(redis_client=BrokenThreadRedis())):
+        app_down = create_app(
+            rate_limiter=RedisRateLimiter(redis_client=sec_client, limit=20, window_seconds=60, prefix=f"{prefix}:rl2"),
+            thread_store=broken_store,
+            pipeline_runner=lambda **kw: EvidenceFlowState(query=kw["query"], thread_id=kw["thread_id"], draft_answer="ok", l1_passed=True),
+            settings_provider=lambda: fake_cfg,
+        )
+        res_down = TestClient(app_down).post(
+            "/v1/query",
+            json={"query": "What is wal_level?", "thread_id": "t-down"},
+            headers={"X-API-Key": api_key},
+        )
+        assert res_down.status_code == 503
+        assert res_down.json()["detail"] == "Thread isolation backend unavailable."
+
+
+def test_production_disables_docs_redoc_and_openapi():
+    """Swagger UI, ReDoc, and OpenAPI schema must return 404 when APP_ENV=production."""
+    prod_cfg = SimpleNamespace(
+        API_KEY="strong-prod-api-key-123456",
+        API_KEYS_JSON="",
+        APP_ENV="production",
+        REDIS_ENABLED=True,
+    )
+    prod_app = create_app(settings_provider=lambda: prod_cfg)
+    prod_client = TestClient(prod_app)
+    assert prod_client.get("/docs").status_code == 404
+    assert prod_client.get("/redoc").status_code == 404
+    assert prod_client.get("/openapi.json").status_code == 404
+
+    dev_cfg = SimpleNamespace(
+        API_KEY="dev-key-123456",
+        API_KEYS_JSON="",
+        APP_ENV="development",
+        REDIS_ENABLED=True,
+    )
+    dev_app = create_app(settings_provider=lambda: dev_cfg)
+    dev_client = TestClient(dev_app)
+    assert dev_client.get("/docs").status_code == 200
+    assert dev_client.get("/redoc").status_code == 200
+    assert dev_client.get("/openapi.json").status_code == 200
+
+
+def test_env_example_contains_no_real_secrets():
+    """.env.example must contain only placeholder credentials and no real API keys or tokens."""
+    env_example = Path(__file__).resolve().parent.parent / ".env.example"
+    text = env_example.read_text(encoding="utf-8")
+    assert not re.search(r"AIza[0-9A-Za-z_-]{20,}", text), "Found real Google API key pattern in .env.example"
+    assert "your_gemini_api_key_here" in text
+    assert "evidenceflow_dev_secret" in text
+    assert "evidenceflow_redis_security_secret" in text
+
+
+def test_cached_v14_answer_never_served_for_v16_question(monkeypatch):
+    """End-to-end pipeline verification that caching a PostgreSQL 14 answer never hits for a PostgreSQL 16 query."""
+    from evidenceflow.graph.nodes.cache_gatekeeper import set_cache_manager
+    from evidenceflow.graph.workflow import run_pipeline
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "")
+    prefix = f"evidenceflow:test:v14_v16:{uuid.uuid4().hex[:8]}"
+    redis_client = create_redis_client(settings.REDIS_URL, require_redis=True)
+    cm = ScopedCacheManager(redis_client=redis_client, key_prefix=prefix)
+    set_cache_manager(cm)
+
+    query = "What is the default value of vacuum_cost_limit?"
+    try:
+        r_v14_1 = run_pipeline(
+            query=query,
+            version="14",
+            thread_id=f"v14-1-{prefix}",
+            use_postgres_checkpointer=False,
+            enable_cache=True,
+            enable_memory=False,
+        )
+        assert not r_v14_1.cache_hit
+        assert r_v14_1.l1_passed and not r_v14_1.is_abstained
+
+        # Same exact question scoped to v16 MUST NOT hit v14 cache entry
+        r_v16 = run_pipeline(
+            query=query,
+            version="16",
+            thread_id=f"v16-1-{prefix}",
+            use_postgres_checkpointer=False,
+            enable_cache=True,
+            enable_memory=False,
+        )
+        assert not r_v16.cache_hit
+        assert r_v16.target_version == "16"
+
+        # Repeating v14 DOES hit v14 cache entry
+        r_v14_2 = run_pipeline(
+            query=query,
+            version="14",
+            thread_id=f"v14-2-{prefix}",
+            use_postgres_checkpointer=False,
+            enable_cache=True,
+            enable_memory=False,
+        )
+        assert r_v14_2.cache_hit is True
+        assert r_v14_2.draft_answer == r_v14_1.draft_answer
+    finally:
+        set_cache_manager(None)
+        keys = list(redis_client.scan_iter(match=f"{prefix}:*"))
+        if keys:
+            redis_client.delete(*keys)
+
+
+def test_cross_version_cache_isolation_five_settings_and_no_version(monkeypatch):
+    """
+    Tests 6 PostgreSQL settings across v14, v15, and v16 plus a version-less query
+    (defaults to v16) to confirm zero cross-version cache leakage.
+    """
+    from evidenceflow.graph.nodes.cache_gatekeeper import set_cache_manager
+    from evidenceflow.graph.workflow import run_pipeline
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "")
+    prefix = f"evidenceflow:test:crossver6:{uuid.uuid4().hex[:8]}"
+    redis_client = create_redis_client(settings.REDIS_URL, require_redis=True)
+    cm = ScopedCacheManager(redis_client=redis_client, key_prefix=prefix)
+    set_cache_manager(cm)
+
+    test_settings = [
+        ("vacuum_cost_limit", "What is the default value of vacuum_cost_limit?"),
+        ("shared_buffers", "What is the default value of shared_buffers?"),
+        ("work_mem", "What is the default value of work_mem?"),
+        ("max_wal_size", "What is the default value of max_wal_size?"),
+        ("checkpoint_timeout", "What is the default value of checkpoint_timeout?"),
+        ("deadlock_timeout", "What is the default value of deadlock_timeout?"),
+    ]
+
+    try:
+        # 1. Populate and verify isolation across v14 -> v15 -> v16 for all 6 settings
+        for param, query in test_settings:
+            r14 = run_pipeline(query=query, version="14", thread_id=f"t14-{param}", use_postgres_checkpointer=False, enable_cache=True, enable_memory=False)
+            assert not r14.cache_hit and r14.l1_passed and not r14.is_abstained
+            assert all(c.chunk_id.startswith("pg14-") for c in r14.citations)
+
+            r15 = run_pipeline(query=query, version="15", thread_id=f"t15-{param}", use_postgres_checkpointer=False, enable_cache=True, enable_memory=False)
+            assert not r15.cache_hit, f"{param}: v15 unexpectedly hit v14 cache!"
+            assert r15.l1_passed and not r15.is_abstained
+            assert all(c.chunk_id.startswith("pg15-") for c in r15.citations)
+
+            r16 = run_pipeline(query=query, version="16", thread_id=f"t16-{param}", use_postgres_checkpointer=False, enable_cache=True, enable_memory=False)
+            assert not r16.cache_hit, f"{param}: v16 unexpectedly hit v14/v15 cache!"
+            assert r16.l1_passed and not r16.is_abstained
+            assert all(c.chunk_id.startswith("pg16-") for c in r16.citations)
+
+            # Warm repeat for each version returns exact matching version citations
+            for ver, expected_ans in (("14", r14.draft_answer), ("15", r15.draft_answer), ("16", r16.draft_answer)):
+                warm = run_pipeline(query=query, version=ver, thread_id=f"tw-{ver}-{param}", use_postgres_checkpointer=False, enable_cache=True, enable_memory=False)
+                assert warm.cache_hit is True
+                assert warm.draft_answer == expected_ans
+                assert all(c.chunk_id.startswith(f"pg{ver}-") for c in warm.citations)
+
+        # 2. Question with NO version mentioned when only v14 & v15 are cached for that phrasing:
+        # Must MISS (defaulting to v16, never serving v14 or v15!), then warm-hit on v16.
+        no_ver_query = "What is the default of wal_level?"
+        nv14 = run_pipeline(query=no_ver_query, version="14", thread_id="nv-14", use_postgres_checkpointer=False, enable_cache=True, enable_memory=False)
+        assert not nv14.cache_hit and nv14.l1_passed
+        nv15 = run_pipeline(query=no_ver_query, version="15", thread_id="nv-15", use_postgres_checkpointer=False, enable_cache=True, enable_memory=False)
+        assert not nv15.cache_hit and nv15.l1_passed
+
+        nv_default_cold = run_pipeline(query=no_ver_query, version=None, thread_id="nv-none-1", use_postgres_checkpointer=False, enable_cache=True, enable_memory=False)
+        assert not nv_default_cold.cache_hit, "Version-less query leaked a cached v14/v15 answer!"
+        assert nv_default_cold.target_version == "16"
+        assert nv_default_cold.l1_passed and all(c.chunk_id.startswith("pg16-") for c in nv_default_cold.citations)
+
+        nv_default_warm = run_pipeline(query=no_ver_query, version=None, thread_id="nv-none-2", use_postgres_checkpointer=False, enable_cache=True, enable_memory=False)
+        assert nv_default_warm.cache_hit is True
+        assert nv_default_warm.target_version == "16"
+        assert all(c.chunk_id.startswith("pg16-") for c in nv_default_warm.citations)
+    finally:
+        set_cache_manager(None)
+        keys = list(redis_client.scan_iter(match=f"{prefix}:*"))
+        if keys:
+            redis_client.delete(*keys)

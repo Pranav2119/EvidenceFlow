@@ -2,6 +2,7 @@
 embeddings.py: Dual-provider embedding generator supporting local FastEmbed and Gemini API.
 """
 
+import os
 from typing import List
 from evidenceflow.config import get_settings
 
@@ -14,7 +15,10 @@ def _get_fastembed_model():
     global _fastembed_model
     if _fastembed_model is None:
         from fastembed import TextEmbedding
-        _fastembed_model = TextEmbedding(model_name="BAAI/bge-small-en-v1.5")
+
+        raw_threads = (os.getenv("FASTEMBED_THREADS") or "").strip()
+        threads = int(raw_threads) if raw_threads and int(raw_threads) > 0 else None
+        _fastembed_model = TextEmbedding(model_name="BAAI/bge-small-en-v1.5", threads=threads)
     return _fastembed_model
 
 
@@ -56,8 +60,17 @@ def get_embeddings(texts: List[str]) -> List[List[float]]:
 
     if settings.EMBEDDING_PROVIDER == "fastembed":
         model = _get_fastembed_model()
-        # FastEmbed returns an iterator of numpy ndarrays
-        return [vec.tolist() for vec in model.embed(texts)]
+        batch_sz = max(1, int(os.getenv("FASTEMBED_BATCH_SIZE", "16")))
+        if len(texts) <= 4:
+            return [vec.tolist() for vec in model.embed(texts, batch_size=batch_sz)]
+        # Sort by text length to avoid padding short chunks to a single long chunk, then restore order
+        indexed = sorted(enumerate(texts), key=lambda item: len(item[1]))
+        sorted_texts = [item[1] for item in indexed]
+        sorted_vecs = [vec.tolist() for vec in model.embed(sorted_texts, batch_size=batch_sz)]
+        ordered: List[List[float]] = [[]] * len(texts)
+        for (orig_idx, _), vec in zip(indexed, sorted_vecs):
+            ordered[orig_idx] = vec
+        return ordered
 
     elif settings.EMBEDDING_PROVIDER == "gemini":
         # D2-1: reuse cached client; D2-2: model from config; D2-3: sub-batch to stay under API limits
