@@ -133,6 +133,7 @@ class ScopedCacheManager:
 
         self._redis_client = client
         self._l2_max_size = max_semantic_entries
+        self._flush_legacy_entries_on_upgrade()
 
         if client is not None:
             self.backend = "redis"
@@ -158,6 +159,50 @@ class ScopedCacheManager:
             "l5_claim": {"hits": 0, "misses": 0},
             "evictions": 0,
         }
+
+    def _active_retrieval_scope(self) -> Tuple[str, float, str]:
+        """Returns active (retrieval_mode, score_threshold, reranker_model) from settings."""
+        settings = get_settings()
+        mode = str(getattr(settings, "RETRIEVAL_MODE", "hybrid") or "hybrid").strip().lower()
+        if mode == "dense":
+            thresh = float(getattr(settings, "RETRIEVAL_DENSE_SCORE_THRESHOLD", 0.60))
+            reranker = "none"
+        else:
+            thresh = float(getattr(settings, "RETRIEVAL_SCORE_THRESHOLD", 0.35))
+            reranker = (
+                str(getattr(settings, "RERANKER_MODEL", "Xenova/ms-marco-MiniLM-L-6-v2"))
+                if bool(getattr(settings, "ENABLE_RERANKER", True))
+                else "none"
+            )
+        return mode, thresh, reranker
+
+    def _flush_legacy_entries_on_upgrade(self) -> int:
+        """
+        Flushes legacy (pre-v3) cache entries in Redis once when upgrading to
+        retrieval-scoped v3 cache keys, leaving security Redis untouched.
+        """
+        if self._redis_client is None:
+            return 0
+        marker_key = f"{self.key_prefix}:cache_schema_version"
+        try:
+            current = self._redis_client.get(marker_key)
+            if current == "v3":
+                return 0
+            old_keys = list(self._redis_client.scan_iter(match=f"{self.key_prefix}:*"))
+            deleted = 0
+            if old_keys:
+                deleted = int(self._redis_client.delete(*old_keys) or 0)
+            self._redis_client.set(marker_key, "v3")
+            if deleted:
+                logger.info(
+                    "Flushed %d legacy cache entries under prefix '%s' on upgrade to v3 retrieval-scoped keys.",
+                    deleted,
+                    self.key_prefix,
+                )
+            return deleted
+        except Exception as exc:
+            logger.warning("Legacy cache upgrade flush skipped (%s).", exc)
+            return 0
 
     # =========================================================================
     # High-Level Orchestrated Lookup
@@ -239,6 +284,7 @@ class ScopedCacheManager:
         intent: str = "query",
     ) -> Optional[ExactCacheEntry]:
         """Look up an exact match in Layer 1 by composite HMAC scope key."""
+        mode, thresh, reranker = self._active_retrieval_scope()
         key = generate_scope_key(
             query=query,
             target_versions=target_versions,
@@ -246,6 +292,9 @@ class ScopedCacheManager:
             guardrail_version=guardrail_version or self.default_guardrail_version,
             secret_salt=self.secret_salt,
             intent=intent,
+            retrieval_mode=mode,
+            score_threshold=thresh,
+            reranker_model=reranker,
         )
 
         with self._lock:
@@ -275,6 +324,7 @@ class ScopedCacheManager:
         """Store a verified answer in Layer 1 with composite scope key."""
         cfg_v = config_version or self.default_config_version
         grd_v = guardrail_version or self.default_guardrail_version
+        mode, thresh, reranker = self._active_retrieval_scope()
 
         key = generate_scope_key(
             query=query,
@@ -283,6 +333,9 @@ class ScopedCacheManager:
             guardrail_version=grd_v,
             secret_salt=self.secret_salt,
             intent=intent,
+            retrieval_mode=mode,
+            score_threshold=thresh,
+            reranker_model=reranker,
         )
 
         # Normalize versions list
@@ -301,6 +354,9 @@ class ScopedCacheManager:
             config_version=cfg_v,
             guardrail_version=grd_v,
             intent=intent,
+            retrieval_mode=mode,
+            score_threshold=thresh,
+            reranker_model=reranker,
             answer=answer,
             citations=citations,
         )
@@ -340,6 +396,7 @@ class ScopedCacheManager:
         cutoff = threshold if threshold is not None else self.semantic_threshold
         cfg_v = config_version or self.default_config_version
         grd_v = guardrail_version or self.default_guardrail_version
+        mode, thresh, reranker = self._active_retrieval_scope()
 
         # Target version set for filtering
         if target_versions is None:
@@ -359,8 +416,14 @@ class ScopedCacheManager:
                     entry_versions = set(entry.target_versions)
                     if v_filter != entry_versions:
                         continue
-                    # 2. Config & guardrail filter: Must match runtime
+                    # 2. Config, guardrail & retrieval-config filter: Must match runtime
                     if entry.config_version != cfg_v or entry.guardrail_version != grd_v:
+                        continue
+                    if (
+                        entry.retrieval_mode != mode
+                        or abs(float(entry.score_threshold) - thresh) > 1e-6
+                        or entry.reranker_model != reranker
+                    ):
                         continue
                     # 3. Intent filter
                     if entry.intent != intent:
@@ -402,6 +465,7 @@ class ScopedCacheManager:
         """Store a verified answer and embedding in Layer 2."""
         cfg_v = config_version or self.default_config_version
         grd_v = guardrail_version or self.default_guardrail_version
+        mode, thresh, reranker = self._active_retrieval_scope()
 
         if target_versions is None:
             v_list = ["any"]
@@ -420,6 +484,9 @@ class ScopedCacheManager:
             intent=intent,
             config_version=cfg_v,
             guardrail_version=grd_v,
+            retrieval_mode=mode,
+            score_threshold=thresh,
+            reranker_model=reranker,
             answer=answer,
             citations=citations,
         )
@@ -445,12 +512,16 @@ class ScopedCacheManager:
         target_versions: Union[Sequence[str], str, None] = "16",
         top_k: int = 5,
     ) -> Optional[RetrievalCacheEntry]:
-        """Look up cached passage IDs and scores for query + version."""
+        """Look up cached passage IDs and scores for query + version + retrieval config."""
+        mode, thresh, reranker = self._active_retrieval_scope()
         key = generate_retrieval_key(
             query=query,
             target_versions=target_versions,
             top_k=top_k,
             secret_salt=self.secret_salt,
+            retrieval_mode=mode,
+            score_threshold=thresh,
+            reranker_model=reranker,
         )
 
         with self._lock:
@@ -475,11 +546,15 @@ class ScopedCacheManager:
         top_k: int = 5,
     ) -> RetrievalCacheEntry:
         """Cache retrieval results to bypass vector + BM25 search."""
+        mode, thresh, reranker = self._active_retrieval_scope()
         key = generate_retrieval_key(
             query=query,
             target_versions=target_versions,
             top_k=top_k,
             secret_salt=self.secret_salt,
+            retrieval_mode=mode,
+            score_threshold=thresh,
+            reranker_model=reranker,
         )
 
         if target_versions is None:
@@ -494,6 +569,9 @@ class ScopedCacheManager:
             query=query,
             target_versions=v_list,
             top_k=top_k,
+            retrieval_mode=mode,
+            score_threshold=thresh,
+            reranker_model=reranker,
             passage_ids=passage_ids,
             scores=scores,
         )

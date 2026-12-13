@@ -2,8 +2,9 @@
 embeddings.py: Dual-provider embedding generator supporting local FastEmbed and Gemini API.
 """
 
+import math
 import os
-from typing import List
+from typing import Any, Dict, List, Tuple
 from evidenceflow.config import get_settings
 
 
@@ -11,14 +12,21 @@ from evidenceflow.config import get_settings
 _fastembed_model = None
 
 
+def _configured_threads() -> int | None:
+    raw = (os.getenv("FASTEMBED_THREADS") or "").strip()
+    if raw:
+        val = int(raw)
+        return val if val > 0 else None
+    cfg_val = int(getattr(get_settings(), "FASTEMBED_THREADS", 4) or 0)
+    return cfg_val if cfg_val > 0 else None
+
+
 def _get_fastembed_model():
     global _fastembed_model
     if _fastembed_model is None:
         from fastembed import TextEmbedding
 
-        raw_threads = (os.getenv("FASTEMBED_THREADS") or "").strip()
-        threads = int(raw_threads) if raw_threads and int(raw_threads) > 0 else None
-        _fastembed_model = TextEmbedding(model_name="BAAI/bge-small-en-v1.5", threads=threads)
+        _fastembed_model = TextEmbedding(model_name="BAAI/bge-small-en-v1.5", threads=_configured_threads())
     return _fastembed_model
 
 
@@ -93,3 +101,75 @@ def get_embeddings(texts: List[str]) -> List[List[float]]:
 def get_embedding(text: str) -> List[float]:
     """Generates embedding for a single text."""
     return get_embeddings([text])[0]
+
+
+# --- Sparse BM25 & Cross-Encoder Reranker lazy singletons (Phase 5) ---
+_sparse_models: Dict[str, Any] = {}
+_rerank_models: Dict[str, Any] = {}
+
+
+def _get_sparse_model(model_name: str | None = None) -> Any:
+    settings = get_settings()
+    name = model_name or getattr(settings, "SPARSE_EMBEDDING_MODEL", "Qdrant/bm25")
+    if name not in _sparse_models:
+        from fastembed import SparseTextEmbedding
+
+        _sparse_models[name] = SparseTextEmbedding(model_name=name, threads=_configured_threads())
+    return _sparse_models[name]
+
+
+def get_sparse_embeddings(texts: List[str]) -> List[Tuple[List[int], List[float]]]:
+    """Generates Qdrant sparse (indices, values) vectors for a list of texts."""
+    if not texts:
+        return []
+    model = _get_sparse_model()
+    return [
+        (vec.indices.tolist(), vec.values.tolist())
+        for vec in model.embed(texts)
+    ]
+
+
+def get_sparse_embedding(text: str) -> Tuple[List[int], List[float]]:
+    """Generates Qdrant sparse (indices, values) vector for a single query text."""
+    model = _get_sparse_model()
+    vec = next(iter(model.query_embed(text)))
+    return vec.indices.tolist(), vec.values.tolist()
+
+
+def _get_reranker(model_name: str | None = None) -> Any:
+    settings = get_settings()
+    name = model_name or getattr(settings, "RERANKER_MODEL", "Xenova/ms-marco-MiniLM-L-6-v2")
+    if name not in _rerank_models:
+        from fastembed.rerank.cross_encoder import TextCrossEncoder
+
+        _rerank_models[name] = TextCrossEncoder(model_name=name, threads=_configured_threads())
+    return _rerank_models[name]
+
+
+def _sigmoid(logit: float) -> float:
+    if logit >= 0:
+        z = math.exp(-logit)
+        return 1.0 / (1.0 + z)
+    z = math.exp(logit)
+    return z / (1.0 + z)
+
+
+def rerank_passages(query: str, passages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Reranks candidate passages using a local FastEmbed cross-encoder.
+    Attaches `rerank_logit` and calibrated `rerank_score` (sigmoid in [0, 1]) on copies,
+    returning passages sorted by descending rerank score.
+    """
+    if not passages:
+        return []
+    reranker = _get_reranker()
+    docs = [str(p.get("content", "")) for p in passages]
+    logits = [float(s) for s in reranker.rerank(query, docs)]
+    ranked: List[Dict[str, Any]] = []
+    for passage, logit in zip(passages, logits):
+        item = dict(passage)
+        item["rerank_logit"] = round(logit, 6)
+        item["rerank_score"] = round(_sigmoid(logit), 6)
+        ranked.append(item)
+    ranked.sort(key=lambda item: item["rerank_score"], reverse=True)
+    return ranked

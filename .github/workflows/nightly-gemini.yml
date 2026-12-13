@@ -129,7 +129,7 @@ jobs:
         shell: bash
         run: |
           for attempt in 1 2 3; do
-            if uv run --frozen python -c "from evidenceflow.storage.embeddings import get_embedding; get_embedding('Nightly canary model check')"; then
+            if uv run --frozen python -c "from evidenceflow.storage.embeddings import get_embedding, get_sparse_embedding, rerank_passages; get_embedding('Nightly canary model check'); get_sparse_embedding('Nightly canary model check'); rerank_passages('Nightly query', [{'chunk_id': 'c', 'content': 'Nightly passage'}])"; then
               exit 0
             fi
             if [ "$attempt" -lt 3 ]; then

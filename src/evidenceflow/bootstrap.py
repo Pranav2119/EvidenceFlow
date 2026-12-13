@@ -83,11 +83,20 @@ def _count_chunks_in_file(chunks_path: Path) -> int:
 
 
 def _qdrant_needs_indexing(client: Any, collection_name: str, expected_count: int = 1) -> tuple[bool, int]:
-    """Returns (needs_indexing, existing_points_count) for the configured Qdrant collection."""
+    """Returns (needs_indexing, existing_points_count) including hybrid vector schema verification."""
     if not client.collection_exists(collection_name):
         return True, 0
     info = client.get_collection(collection_name)
     points_count = int(getattr(info, "points_count", 0) or 0)
+    params = getattr(getattr(info, "config", None), "params", None)
+    if params is not None:
+        vectors = getattr(params, "vectors", None)
+        sparse_vectors = getattr(params, "sparse_vectors", None)
+        has_hybrid = isinstance(vectors, dict) and "dense" in vectors and isinstance(sparse_vectors, dict) and "sparse" in sparse_vectors
+        # Only force recreate on real Qdrant collection schemas exposing params (leave simple mocks compatible)
+        if vectors is not None and not has_hybrid:
+            logger.info("Qdrant collection '%s' uses legacy single-vector schema; scheduling hybrid recreate.", collection_name)
+            return True, points_count
     target = max(1, expected_count)
     return points_count < target, points_count
 
@@ -146,21 +155,33 @@ def bootstrap_dependencies(
             )
             return False, existing_points
 
+        recreate_needed = False
+        if existing_points > 0 and client.collection_exists(settings.QDRANT_COLLECTION):
+            info = client.get_collection(settings.QDRANT_COLLECTION)
+            params = getattr(getattr(info, "config", None), "params", None)
+            vectors = getattr(params, "vectors", None) if params is not None else None
+            sparse_vectors = getattr(params, "sparse_vectors", None) if params is not None else None
+            if vectors is not None and not (
+                isinstance(vectors, dict) and "dense" in vectors and isinstance(sparse_vectors, dict) and "sparse" in sparse_vectors
+            ):
+                recreate_needed = True
+
         logger.info(
-            "Qdrant collection '%s' has %d/%d points; indexing corpus from %s...",
+            "Qdrant collection '%s' has %d/%d points; indexing corpus from %s (recreate=%s)...",
             settings.QDRANT_COLLECTION,
             existing_points,
             expected_chunks,
             resolved_chunks,
+            recreate_needed,
         )
         uploaded_fast = index_from_precomputed(
             input_file=resolved_chunks,
             vectors_file=resolved_vectors,
             batch_size=256,
-            recreate=False,
+            recreate=recreate_needed,
         )
         if uploaded_fast is None:
-            index_chunks(input_file=resolved_chunks, batch_size=32, recreate=False)
+            index_chunks(input_file=resolved_chunks, batch_size=32, recreate=recreate_needed)
         _, after_points = _qdrant_needs_indexing(
             client, settings.QDRANT_COLLECTION, expected_count=expected_chunks
         )

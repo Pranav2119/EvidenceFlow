@@ -133,6 +133,22 @@ class BM25Index:
         lowered = term.lower()
         return lowered in vocab or re.sub(r"[-_]", "", lowered) in vocab
 
+    def is_term_or_stem_in_corpus(self, term: str, version: Optional[str] = None) -> bool:
+        """Checks exact vocabulary match or common English inflectional stem match for paraphrases."""
+        if self.is_term_in_corpus(term, version):
+            return True
+        lowered = term.lower()
+        if "_" in lowered or "-" in lowered:
+            return False
+        v = str(version) if version else "16"
+        vocab = self.vocab_by_version.get(v) or set()
+        for suffix in ("ical", "ment", "able", "ing", "est", "ied", "ed", "es", "ly", "th", "er", "s"):
+            if lowered.endswith(suffix) and len(lowered) - len(suffix) >= 3:
+                stem = lowered[: -len(suffix)]
+                if stem in vocab or any(w.startswith(stem) for w in vocab if len(w) <= len(stem) + 4):
+                    return True
+        return False
+
     def search(
         self,
         query: str,

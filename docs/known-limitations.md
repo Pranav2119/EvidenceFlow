@@ -202,6 +202,44 @@ Two tests in the baseline suite (`451 passed, 2 failed`) fail due to pre-existin
 
 ---
 
+## 12. Phase 5 Hybrid Retrieval & Evaluation Findings
+
+### 12.1 Partial-Question Non-Determinism on `d22` (`answer_writer.py`, Gemini ON)
+- **Symptom:** In the Dev 40 Gemini ON benchmark (`baselines/phase5_dev_gemini_on.json`), `d22` (*"What is archive_mode in PostgreSQL 16 and what is its default?"*, expected `insufficient_evidence` abstention) caused a single unexpected answer (`1/16 = 6.25%`).
+- **Controlled 5x A/B Trace:**
+  - `RETRIEVAL_MODE=hybrid` (all 5 runs received 3 passages: `['pg16-runtime-config-wal-archive-mode', 'pg16-runtime-config-wal-archive-library', 'pg16-runtime-config-wal-archive-command']`): Gemini answered `archive_mode`'s general behavior and wrote *"The provided documentation passages do not specify the default value of `archive_mode`"* without emitting `[INSUFFICIENT_EVIDENCE]` on **3/5** runs, and abstained (`ABSTAINED`) on **2/5** runs — with identical passages.
+  - `RETRIEVAL_MODE=dense` (all 5 runs received 5 passages: those same 3 plus `archive-timeout` and `wal-level`): Gemini abstained **5/5** times.
+- **Root Cause:** Compound `"What is X and what is its default?"` phrasing triggers non-deterministic partial-answer behavior in `answer_writer.py` / Gemini (`3/5` vs `2/5` on identical evidence), slightly amplified by the Phase 5 tail filter narrowing context from 5 chunks to 3. `verifier.py` and `answer_writer.py` were intentionally left untouched in Phase 5.
+
+### 12.2 Four Remaining Top-5 Retrieval Misses on Held-Out 100
+In `baselines/phase5_opt_holdout_3rep.json` (`Recall@5 = 94.59%`, `70/74`), 4 answerable cases missed Top-5 because Guardrail Check 3 abstained with `MISSING_KEYWORD`:
+1. `ind_cond_016` (*"What is the default of backend_flush_after in PostgreSQL 16, and what does 0 signify?"*) — gold `pg16-runtime-config-resource-backend-flush-after`.
+2. `hard_ver_014` (*"What is the default of backend_flush_after and what does 0 signify?"*) — gold `pg16-runtime-config-resource-backend-flush-after`.
+3. `ind_conc_022` (*"What does the pg_stat_get_backend_subxact() function report in PostgreSQL 16?"*) — gold `pg16-release-16-917627324a`.
+4. `hard_para_022` (*"In PostgreSQL 16, after how many milliseconds does a slow SQL query automatically abort by default?"*) — gold `pg16-runtime-config-client-statement-timeout`.
+
+### 12.3 `t13` Verifier Rejection Under Frozen 20 Gemini ON
+In `baselines/phase5_frozen_gemini_on.json`, retrieval ranked `#1 pg14-runtime-config-wal-wal-buffers` (`Recall@5 = 100.0%`, `MRR = 1.0`), but `verifier.py` rejected the Gemini-drafted wording with `VALUE_MISMATCH: Value '1' appears in passage, but does not match claimed attribute 'maximum'` (`19/20 = 95.0%` decision accuracy, `0/7 = 0.0%` unexpected answers).
+
+### 12.4 Weaker Offline Fallback Mode vs. Live Gemini ON
+Deterministic offline synthesis relies on template/keyword matching rather than semantic comprehension. On harder paraphrased, caveat, and conceptual questions (`Held-Out 100` / `Fresh Unseen 50`), offline mode leaves **30.0–43.2%** qualifier preservation and **74.0–80.0%** decision accuracy, whereas live Gemini ON (`gemini-3.5-flash-lite`) raises qualifier preservation to **89.2–90.0%** and decision accuracy to **94.0–95.0%** (`0.0%` unexpected answers).
+
+### 12.5 Heavy P95 Latency Tail
+While fast-skip Option 4 brings warm offline median latency cleanly below `400 ms` (`120.5 ms` Fresh 50, `153.96 ms` Tuning 200, `189.49 ms` Held-Out 100, `210.7 ms` Frozen 20, `284.0 ms` Dev 40), queries that cannot skip cross-encoder reranking (e.g., paraphrased/conceptual queries or RRF tie-breaks) still run ONNX CPU cross-encoder scoring on 6 candidates, creating a P95 tail of `1.14–2.33 s` offline (`4.54–4.86 s` with live Gemini API calls).
+
+---
+
+## 13. Retrieval Configuration Profiles (How to Switch via Config / `.env`)
+
+| Option | Retrieval Behavior | Config Settings (`.env` / `Settings`) | Typical Offline Median / Recall (Tuning 200) |
+| :--- | :--- | :--- | :--- |
+| **Option 4 (Default)** | Fast-skip cross-encoder on clear RRF exact-GUC leaders (`margin >= 0.15`, `min >= 0.65`), pool `6` | `RETRIEVAL_MODE=hybrid`, `ENABLE_RERANKER=true`, `RERANKER_CANDIDATE_POOL=6`, `RERANKER_SKIP_MARGIN=0.15`, `RERANKER_SKIP_MIN_SCORE=0.65`, `FASTEMBED_THREADS=4`, `RETRIEVAL_SCORE_THRESHOLD=0.35` | `154–284 ms` p50, `92.8%` R@1, `97.8%` R@5 |
+| **Option 3 (No-Skip Tight)** | Always reranks top `5` hybrid candidates with cross-encoder | Same as Option 4 except `RERANKER_CANDIDATE_POOL=5`, `RERANKER_SKIP_MARGIN=0.0` | `~414–491 ms` p50, `93.5%` R@1, `97.1%` R@5 |
+| **Option 0 (Full Pool)** | Always reranks top `10` hybrid candidates with cross-encoder | Same as Option 4 except `RERANKER_CANDIDATE_POOL=10`, `RERANKER_SKIP_MARGIN=0.0`, `FASTEMBED_THREADS=0` | `~741–1410 ms` p50, `94.2%` R@1, `98.6%` R@5 |
+| **Legacy Dense** | Phase 0–4 dense cosine + in-memory BM25 RRF (`0.60` cutoff) | `RETRIEVAL_MODE=dense`, `RETRIEVAL_DENSE_SCORE_THRESHOLD=0.60` (and `RETRIEVAL_SCORE_THRESHOLD=0.60` if matching raw cutoff) | `~121–174 ms` p50, `86.5%` R@1 (Fresh 50), `85.1%` (Held-Out 100) |
+
+---
+
 ## Summary Matrix
 
 | Limitation | Severity | Trigger Condition | Current Safeguard | Planned Architectural Fix |
@@ -218,3 +256,5 @@ Two tests in the baseline suite (`451 passed, 2 failed`) fail due to pre-existin
 | **Layer 1 Guardrail Gaps (`d30`, `d40`)** | Low / Layer 1 Boundary | Non-standard injection phrasing or non-Postgres DB with common DB words | Downstream corpus retriever & L2 verifier | Multi-layered defense-in-depth (zero leakage maintained) |
 | **L2 Judge E2E Test Fragility** | Low / Test Issue | `test_end_to_end_workflow_with_l2_judge_invocation` relies on live LLM or hits `VALUE_MISMATCH` in fallback | Deterministic fallback abstains safely | Mock LLM client or align synthetic comparative fixture with verifier rules |
 | **`fsync` Default Offline vs. Gemini** | Low / Fallback Laxity | Offline fallback heuristic (`is on` / `is off`) answers *"What is the default of fsync?"* from a conditional sentence while live Gemini abstains | Test fixed in offline mode; live Gemini abstains safely | Tighten `is_default_q` conditional filtering in `answer_writer.py` (verifier left unchanged) |
+| **`d22` Partial-Question Wording (`answer_writer.py`)** | Low / Gemini Wording | Compound `"What is archive_mode ... and default?"` answered descriptively without `[INSUFFICIENT_EVIDENCE]` tag in 3/5 hybrid runs | Refuses properly in `dense` (5/5) and offline fallback | Tighten partial-question insufficiency prompt in `answer_writer.py` (post-Phase 5) |
+| **Phase 5 Top-5 Misses & P95 Tail** | Low / Recall-Latency Tradeoff | OOV paraphrase tokens (`signify`, `slow`) or CPU cross-encoder runs on non-skip queries | Fast-skip Option 4 keeps p50 < `300 ms` and `0.0%` unexpected answers | Query-term synonym expansion & GPU/INT8 ONNX reranker optimization |

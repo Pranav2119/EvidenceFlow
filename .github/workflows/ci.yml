@@ -134,7 +134,7 @@ jobs:
         shell: bash
         run: |
           for attempt in 1 2 3; do
-            if uv run --frozen python -c "from evidenceflow.storage.embeddings import get_embedding; get_embedding('CI model readiness check')"; then
+            if uv run --frozen python -c "from evidenceflow.storage.embeddings import get_embedding, get_sparse_embedding, rerank_passages; get_embedding('CI model readiness check'); get_sparse_embedding('CI model readiness check'); rerank_passages('CI query', [{'chunk_id': 'c', 'content': 'CI passage'}])"; then
               exit 0
             fi
             if [ "$attempt" -lt 3 ]; then
@@ -146,7 +146,7 @@ jobs:
           exit 1
 
       - name: Validate cached embedding model offline
-        run: uv run --frozen python -c "from evidenceflow.storage.embeddings import get_embedding, get_vector_dimension; assert len(get_embedding('CI offline model readiness check')) == get_vector_dimension()"
+        run: uv run --frozen python -c "from evidenceflow.storage.embeddings import get_embedding, get_sparse_embedding, rerank_passages, get_vector_dimension; assert len(get_embedding('CI offline check')) == get_vector_dimension(); assert len(get_sparse_embedding('CI offline check')[0]) > 0; assert len(rerank_passages('CI offline check', [{'chunk_id': 'c', 'content': 'CI offline check passage'}])) == 1"
 
       - name: Save embedding model cache
         if: steps.fastembed-cache.outputs.cache-hit != 'true'

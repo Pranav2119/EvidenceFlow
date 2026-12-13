@@ -8,14 +8,15 @@ from typing import List, Dict, Any, Optional
 from qdrant_client.http import models
 from evidenceflow.config import get_settings
 from evidenceflow.storage import get_qdrant_client
-from evidenceflow.storage.embeddings import get_embedding
+from evidenceflow.storage.embeddings import get_embedding, get_sparse_embedding
 
 logger = logging.getLogger(__name__)
 
 
 class EvidenceQdrantClient:
     """
-    Production search interface wrapping Qdrant with single-stage version and payload filtering.
+    Production search interface wrapping Qdrant with single-stage version and payload filtering,
+    supporting both legacy dense search and native Qdrant hybrid (dense + sparse) fusion.
     """
 
     def __init__(self):
@@ -23,41 +24,36 @@ class EvidenceQdrantClient:
         # D2-5: use shared factory — connection params in one place
         self.client = get_qdrant_client()
         self.collection_name = self.settings.QDRANT_COLLECTION
+        self._has_named_dense: Optional[bool] = None
 
-    def search(
-        self,
-        query: str,
-        version: Optional[str] = None,
-        limit: int = 5,
-        score_threshold: Optional[float] = None,
-    ) -> List[Dict[str, Any]]:
-        """
-        Executes a dense vector similarity search over documentation chunks.
-        Applies single-stage payload filtering for documentation version during HNSW traversal.
-        """
-        query_vector = get_embedding(query)
+    def _uses_named_dense(self) -> bool:
+        if self._has_named_dense is not None:
+            return self._has_named_dense
+        try:
+            info = self.client.get_collection(self.collection_name)
+            vectors = info.config.params.vectors
+            self._has_named_dense = isinstance(vectors, dict) and "dense" in vectors
+        except Exception:
+            self._has_named_dense = True
+        return self._has_named_dense
 
-        query_filter = None
-        if version:
-            query_filter = models.Filter(
-                must=[
-                    models.FieldCondition(
-                        key="version",
-                        match=models.MatchValue(value=str(version)),
-                    )
-                ]
-            )
-
-        response = self.client.query_points(
-            collection_name=self.collection_name,
-            query=query_vector,
-            query_filter=query_filter,
-            limit=limit,
-            score_threshold=score_threshold,
+    @staticmethod
+    def _build_version_filter(version: Optional[str]) -> Optional[models.Filter]:
+        if not version:
+            return None
+        return models.Filter(
+            must=[
+                models.FieldCondition(
+                    key="version",
+                    match=models.MatchValue(value=str(version)),
+                )
+            ]
         )
 
+    @staticmethod
+    def _points_to_results(points: List[Any]) -> List[Dict[str, Any]]:
         results = []
-        for point in response.points:
+        for point in points:
             cid = point.payload.get("chunk_id", str(point.id))
             doc_name = point.payload.get("doc_name", "")
             doc_type = point.payload.get("doc_type") or (
@@ -73,11 +69,77 @@ class EvidenceQdrantClient:
                 "section": point.payload.get("section", ""),
                 "title": point.payload.get("title", ""),
                 "content": point.payload.get("content", ""),
-                "score": point.score,
+                "score": float(point.score),
                 "sha256": point.payload.get("sha256", ""),
             })
-
         return results
+
+    def search(
+        self,
+        query: str,
+        version: Optional[str] = None,
+        limit: int = 5,
+        score_threshold: Optional[float] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        Executes a dense vector similarity search over documentation chunks.
+        Applies single-stage payload filtering for documentation version during HNSW traversal.
+        """
+        query_vector = get_embedding(query)
+        query_filter = self._build_version_filter(version)
+        using = "dense" if self._uses_named_dense() else None
+
+        response = self.client.query_points(
+            collection_name=self.collection_name,
+            query=query_vector,
+            using=using,
+            query_filter=query_filter,
+            limit=limit,
+            score_threshold=score_threshold,
+        )
+        return self._points_to_results(response.points)
+
+    def hybrid_search(
+        self,
+        query: str,
+        version: Optional[str] = None,
+        limit: int = 20,
+        prefetch_limit: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        Executes native Qdrant hybrid retrieval fusing named dense ('dense') and
+        sparse BM25 ('sparse') prefetch queries inside Qdrant via Fusion.RRF.
+        """
+        dense_vec = get_embedding(query)
+        sp_indices, sp_values = get_sparse_embedding(query)
+        query_filter = self._build_version_filter(version)
+        branch_limit = max(limit, int(prefetch_limit or getattr(self.settings, "HYBRID_PREFETCH_LIMIT", 20)))
+
+        if not sp_indices:
+            return self.search(query=query, version=version, limit=limit)
+
+        response = self.client.query_points(
+            collection_name=self.collection_name,
+            prefetch=[
+                models.Prefetch(
+                    query=dense_vec,
+                    using="dense",
+                    filter=query_filter,
+                    limit=branch_limit,
+                ),
+                models.Prefetch(
+                    query=models.SparseVector(indices=sp_indices, values=sp_values),
+                    using="sparse",
+                    filter=query_filter,
+                    limit=branch_limit,
+                ),
+            ],
+            query=models.FusionQuery(fusion=models.Fusion.RRF),
+            query_filter=query_filter,
+            limit=limit,
+            with_payload=True,
+        )
+        return self._points_to_results(response.points)
 
     def get_passage(self, passage_id: str) -> Optional[Dict[str, Any]]:
         """

@@ -34,6 +34,9 @@ class ExactCacheEntry(BaseModel):
     config_version: str
     guardrail_version: str
     intent: str
+    retrieval_mode: str = "hybrid"
+    score_threshold: float = 0.35
+    reranker_model: str = "Xenova/ms-marco-MiniLM-L-6-v2"
     answer: str
     citations: List[CachedCitation]
     created_at: float = Field(default_factory=time.time)
@@ -51,6 +54,9 @@ class SemanticCacheEntry(BaseModel):
     intent: str
     config_version: str
     guardrail_version: str
+    retrieval_mode: str = "hybrid"
+    score_threshold: float = 0.35
+    reranker_model: str = "Xenova/ms-marco-MiniLM-L-6-v2"
     answer: str
     citations: List[CachedCitation]
     created_at: float = Field(default_factory=time.time)
@@ -64,6 +70,9 @@ class RetrievalCacheEntry(BaseModel):
     query: str
     target_versions: List[str]
     top_k: int
+    retrieval_mode: str = "hybrid"
+    score_threshold: float = 0.35
+    reranker_model: str = "Xenova/ms-marco-MiniLM-L-6-v2"
     passage_ids: List[str]
     scores: List[float]
     created_at: float = Field(default_factory=time.time)
