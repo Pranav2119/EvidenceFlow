@@ -14,11 +14,18 @@ _SESSION_PREFIX = f"evidenceflow:test:{uuid.uuid4().hex[:8]}"
 
 
 @pytest.fixture(autouse=True)
-def _isolate_test_state(monkeypatch):
+def _isolate_test_state(request, monkeypatch):
     reset_gemini_circuit_breaker()
     settings = get_settings()
     test_prefix = f"{_SESSION_PREFIX}:{uuid.uuid4().hex[:8]}"
     monkeypatch.setattr(settings, "REDIS_CACHE_PREFIX", test_prefix)
+
+    # Default every test to offline mode unless explicitly marked `@pytest.mark.live`.
+    if request.node.get_closest_marker("live") is None:
+        monkeypatch.setenv("GEMINI_API_KEY", "")
+        monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", "")
+
     yield
     reset_gemini_circuit_breaker()
 

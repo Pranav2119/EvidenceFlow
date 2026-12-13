@@ -37,3 +37,8 @@ build-backend = "uv_build"
 dev = [
     "pytest>=9.1.1",
 ]
+
+[tool.pytest.ini_options]
+markers = [
+    "live: marks tests that call external live APIs (e.g. Gemini) instead of offline default mode",
+]
