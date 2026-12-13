@@ -14,6 +14,8 @@ from typing import Any, Callable, Optional
 
 import httpx
 
+from evidenceflow.observability.monitoring import emit_alert
+
 logger = logging.getLogger(__name__)
 
 
@@ -193,6 +195,15 @@ def _is_retryable_exception(exc: BaseException) -> bool:
     return False
 
 
+def _is_quota_error(exc: BaseException) -> bool:
+    """Returns True when an exception indicates a Gemini API rate-limit or quota exhaustion."""
+    status_code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+    if isinstance(status_code, int) and status_code == 429:
+        return True
+    msg = str(exc).lower()
+    return any(marker in msg for marker in ("429", "resource_exhausted", "quota", "rate limit"))
+
+
 def _call_with_timeout(fn: Callable[[], Any], timeout_seconds: float) -> Any:
     """Runs fn() with a hard non-blocking wall-clock deadline."""
     pool = ThreadPoolExecutor(max_workers=1)
@@ -296,7 +307,22 @@ def invoke_gemini_with_resilience(
                 continue
             break
 
+    prev_state = cb.state
+    if last_error is not None and _is_quota_error(last_error):
+        emit_alert(
+            event="gemini_quota_exceeded",
+            severity="warning",
+            message="Gemini API quota or rate limit exceeded (429 RESOURCE_EXHAUSTED); routing to fallback.",
+            details={"model": model, "attempts": attempts},
+        )
     cb.record_failure()
+    if prev_state != "open" and cb.state == "open":
+        emit_alert(
+            event="circuit_breaker_open",
+            severity="error",
+            message="Gemini circuit breaker opened after consecutive failures; using offline fallback.",
+            details={"model": model, "failure_threshold": cb_threshold, "cooldown_seconds": cb_cooldown},
+        )
     return LLMCallResult(
         ok=False,
         timed_out=timed_out,

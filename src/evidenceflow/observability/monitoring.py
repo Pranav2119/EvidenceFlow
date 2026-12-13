@@ -16,9 +16,35 @@ import uuid
 
 import httpx
 
+from evidenceflow.observability.logging import redact_sensitive_value
 from evidenceflow.observability.metrics import PricingSchedule, compute_quantiles, summarize_state_observability
 
 logger = logging.getLogger(__name__)
+
+# Official paid list rates (USD per 1M tokens) as of Dec 2026
+MODEL_PRICING_USD_PER_1M: Dict[str, tuple[float, float]] = {
+    "gemini-3.5-flash-lite": (0.30, 2.50),
+    "gemini-2.5-flash": (0.30, 2.50),
+    "gemini-2.5-flash-lite": (0.10, 0.40),
+}
+
+
+def get_model_pricing(
+    model_name: str,
+    *,
+    input_override: Optional[float] = None,
+    output_override: Optional[float] = None,
+) -> PricingSchedule:
+    """Builds a PricingSchedule using explicit rates when configured or official model defaults."""
+    clean_name = (model_name or "gemini-3.5-flash-lite").strip().removeprefix("models/").lower()
+    default_in, default_out = MODEL_PRICING_USD_PER_1M.get(clean_name, (0.30, 2.50))
+    in_rate = float(input_override) if input_override is not None else default_in
+    out_rate = float(output_override) if output_override is not None else default_out
+    return PricingSchedule(
+        pricing_revision=f"{clean_name}:2026-12",
+        input_usd_per_1m=in_rate,
+        output_usd_per_1m=out_rate,
+    )
 
 
 def _utc_day_key() -> str:
@@ -114,13 +140,19 @@ class AlertDispatcher:
         sentry_dsn: str = "",
         environment: str = "development",
         timeout_seconds: float = 2.0,
+        cooldown_seconds: float = 300.0,
+        clock: Optional[Callable[[], float]] = None,
         http_post: Optional[Callable[..., Any]] = None,
     ) -> None:
         self.webhook_url = (webhook_url or "").strip()
         self.sentry_dsn = (sentry_dsn or "").strip()
         self.environment = environment
         self.timeout_seconds = float(timeout_seconds)
+        self.cooldown_seconds = max(0.0, float(cooldown_seconds))
+        self._clock = clock or time.monotonic
         self._http_post = http_post or httpx.post
+        self._cooldown_lock = threading.RLock()
+        self._last_sent_at: Dict[str, float] = {}
 
     def is_configured(self) -> bool:
         return bool(self.webhook_url or self.sentry_dsn)
@@ -170,14 +202,27 @@ class AlertDispatcher:
         severity: str = "error",
         details: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, bool]:
-        """Dispatches an alert payload to configured Sentry and/or webhook sinks."""
+        """Dispatches a redacted alert payload with per-event cooldown deduplication."""
+        if not self.is_configured():
+            return {"webhook_sent": False, "sentry_sent": False}
+
+        with self._cooldown_lock:
+            now = float(self._clock())
+            last_sent = self._last_sent_at.get(event)
+            if self.cooldown_seconds > 0.0 and last_sent is not None and (now - last_sent) < self.cooldown_seconds:
+                logger.info("Suppressing duplicate '%s' alert during %.0fs cooldown.", event, self.cooldown_seconds)
+                return {"webhook_sent": False, "sentry_sent": False, "suppressed_by_cooldown": True}
+            self._last_sent_at[event] = now
+
+        safe_message = str(redact_sensitive_value(str(message or ""), redact_query_fields=True))
+        safe_details = redact_sensitive_value(dict(details or {}), redact_query_fields=True)
         payload = {
             "event": event,
             "severity": severity,
             "environment": self.environment,
-            "message": message,
+            "message": safe_message,
             "timestamp": datetime.now(timezone.utc).isoformat(),
-            "details": dict(details or {}),
+            "details": safe_details,
         }
         results = {"webhook_sent": False, "sentry_sent": False}
 
@@ -186,7 +231,7 @@ class AlertDispatcher:
                 self._http_post(
                     self.webhook_url,
                     json={
-                        "text": f"[EvidenceFlow:{self.environment}] {event}: {message}",
+                        "text": f"[EvidenceFlow:{self.environment}] {event}: {safe_message}",
                         **payload,
                     },
                     timeout=self.timeout_seconds,
@@ -202,6 +247,41 @@ class AlertDispatcher:
                 logger.warning("Sentry alert delivery failed for '%s': %s", event, exc)
 
         return results
+
+
+_HOOK_LOCK = threading.RLock()
+_GLOBAL_ALERTER: Optional[AlertDispatcher] = None
+_GLOBAL_METRICS: Optional["ObservabilityRegistry"] = None
+
+
+def set_global_alert_hook(
+    alerter: Optional[AlertDispatcher],
+    metrics_registry: Optional["ObservabilityRegistry"] = None,
+) -> None:
+    """Registers the active AlertDispatcher and ObservabilityRegistry for runtime modules."""
+    global _GLOBAL_ALERTER, _GLOBAL_METRICS
+    with _HOOK_LOCK:
+        _GLOBAL_ALERTER = alerter
+        _GLOBAL_METRICS = metrics_registry
+
+
+def emit_alert(
+    *,
+    event: str,
+    message: str,
+    severity: str = "error",
+    details: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Dispatches an alert through the registered runtime dispatcher and updates alert counters."""
+    with _HOOK_LOCK:
+        alerter = _GLOBAL_ALERTER
+        reg = _GLOBAL_METRICS
+    if alerter is None or not alerter.is_configured():
+        return {"webhook_sent": False, "sentry_sent": False}
+    res = alerter.send_alert(event=event, message=message, severity=severity, details=details)
+    if reg is not None and (res.get("webhook_sent") or res.get("sentry_sent")):
+        reg.record_alert(event)
+    return res
 
 
 class ObservabilityRegistry:

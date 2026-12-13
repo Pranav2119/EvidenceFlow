@@ -14,9 +14,15 @@ from typing import Any, Dict, Optional
 _REQUEST_ID_CTX: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("evidenceflow_request_id", default=None)
 _THREAD_ID_CTX: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("evidenceflow_thread_id", default=None)
 
-_SECRET_FIELD_RE = re.compile(r"(?:api[_-]?key|password|secret|authorization|token|dsn)", re.IGNORECASE)
+_SECRET_FIELD_RE = re.compile(r"(?:api[_-]?key|password|passwd|secret|authorization|token|dsn)", re.IGNORECASE)
+_QUERY_FIELD_RE = re.compile(r"^(?:query|question|prompt|user_query|draft_answer|answer)$", re.IGNORECASE)
 _GOOGLE_KEY_RE = re.compile(r"AIza[0-9A-Za-z_-]{20,}")
 _BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9._~+/=-]+", re.IGNORECASE)
+_KV_SECRET_RE = re.compile(
+    r"(\b(?:api[_-]?key|password|passwd|secret|auth_token|access_token|bearer_token|sentry_dsn)\b\s*[:=]\s*['\"]?)([^\s'\",;}{]+)",
+    re.IGNORECASE,
+)
+_URI_CRED_RE = re.compile(r"(://[^:\s/]*:)([^@\s/]+)(@)")
 
 _STANDARD_RECORD_ATTRS = frozenset({
     "args", "asctime", "created", "exc_info", "exc_text", "filename", "funcName",
@@ -45,8 +51,24 @@ def get_request_id() -> Optional[str]:
     return _REQUEST_ID_CTX.get()
 
 
-def redact_sensitive_value(value: Any, key_name: str = "") -> Any:
-    """Redacts secrets, passwords, API keys, and bearer tokens from structured log fields."""
+def format_query_for_log(query: str, max_chars: int = 50, allow_query_text: Optional[bool] = None) -> str:
+    """Returns a truncated query preview when query logging is enabled, or a length-only placeholder."""
+    if allow_query_text is None:
+        try:
+            from evidenceflow.config import get_settings
+            allow_query_text = get_settings().should_log_query_text()
+        except Exception:
+            allow_query_text = False
+    clean = str(query or "")
+    if not allow_query_text:
+        return f"[redacted len={len(clean)}]"
+    return clean[:max_chars]
+
+
+def redact_sensitive_value(value: Any, key_name: str = "", *, redact_query_fields: bool = False) -> Any:
+    """Redacts secrets, passwords, API keys, bearer tokens, URI passwords, and optionally query fields."""
+    if redact_query_fields and key_name and _QUERY_FIELD_RE.match(key_name):
+        return "[REDACTED]"
     if key_name and _SECRET_FIELD_RE.search(key_name) and "token" not in key_name.lower():
         return "[REDACTED]"
     if key_name and key_name.lower() in {"token", "auth_token", "access_token", "bearer_token", "api_key_token"}:
@@ -54,11 +76,16 @@ def redact_sensitive_value(value: Any, key_name: str = "") -> Any:
     if isinstance(value, str):
         cleaned = _GOOGLE_KEY_RE.sub("[REDACTED_API_KEY]", value)
         cleaned = _BEARER_RE.sub(r"\1[REDACTED]", cleaned)
+        cleaned = _KV_SECRET_RE.sub(r"\1[REDACTED]", cleaned)
+        cleaned = _URI_CRED_RE.sub(r"\1[REDACTED]\3", cleaned)
         return cleaned
     if isinstance(value, dict):
-        return {str(k): redact_sensitive_value(v, str(k)) for k, v in value.items()}
+        return {
+            str(k): redact_sensitive_value(v, str(k), redact_query_fields=redact_query_fields)
+            for k, v in value.items()
+        }
     if isinstance(value, list):
-        return [redact_sensitive_value(item) for item in value]
+        return [redact_sensitive_value(item, redact_query_fields=redact_query_fields) for item in value]
     return value
 
 

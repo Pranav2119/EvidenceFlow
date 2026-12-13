@@ -38,6 +38,8 @@ from evidenceflow.observability.monitoring import (
     DailyBudgetExceededError,
     DailyBudgetTracker,
     ObservabilityRegistry,
+    get_model_pricing,
+    set_global_alert_hook,
 )
 
 logger = logging.getLogger(__name__)
@@ -274,8 +276,11 @@ def create_app(
                 webhook_url=str(getattr(cfg, "ALERT_WEBHOOK_URL", "") or ""),
                 sentry_dsn=str(getattr(cfg, "SENTRY_DSN", "") or ""),
                 environment=str(getattr(cfg, "APP_ENV", "development") or "development"),
+                cooldown_seconds=float(getattr(cfg, "ALERT_COOLDOWN_SECONDS", 300) or 0.0),
             )
         return _alert_holder["instance"]
+
+    set_global_alert_hook(_get_alerter(), _metrics_reg)
 
     def _get_budget_tracker() -> DailyBudgetTracker:
         if _budget_holder["instance"] is None:
@@ -290,11 +295,11 @@ def create_app(
 
     def _current_pricing() -> PricingSchedule:
         cfg = cfg_fn()
-        model_name = str(getattr(cfg, "GEMINI_MODEL", "gemini-2.5-flash") or "gemini-2.5-flash")
-        return PricingSchedule(
-            pricing_revision=f"{model_name}:2026-12",
-            input_usd_per_1m=float(getattr(cfg, "GEMINI_INPUT_USD_PER_1M", 0.10) or 0.0),
-            output_usd_per_1m=float(getattr(cfg, "GEMINI_OUTPUT_USD_PER_1M", 0.40) or 0.0),
+        model_name = str(getattr(cfg, "GEMINI_MODEL", "gemini-3.5-flash-lite") or "gemini-3.5-flash-lite")
+        return get_model_pricing(
+            model_name,
+            input_override=getattr(cfg, "GEMINI_INPUT_USD_PER_1M", None),
+            output_override=getattr(cfg, "GEMINI_OUTPUT_USD_PER_1M", None),
         )
 
     @app.middleware("http")
@@ -323,17 +328,19 @@ def create_app(
     @app.exception_handler(Exception)
     async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
         req_id = get_request_id() or uuid.uuid4().hex
+        route = request.scope.get("route")
+        safe_endpoint = str(getattr(route, "path", "/unmatched"))
         logger.exception(
             "Unhandled API exception",
             extra={
                 "request_id": req_id,
                 "method": request.method,
-                "path": request.url.path,
+                "path": safe_endpoint,
                 "error_type": type(exc).__name__,
             },
         )
         _metrics_reg.record_non_pipeline_request(
-            endpoint=request.url.path,
+            endpoint=safe_endpoint,
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             outcome="error",
         )
@@ -342,8 +349,8 @@ def create_app(
             res = alerter.send_alert(
                 event="unhandled_exception",
                 severity="error",
-                message=f"Unhandled {type(exc).__name__} on {request.method} {request.url.path}",
-                details={"request_id": req_id, "path": request.url.path, "error_type": type(exc).__name__},
+                message=f"Unhandled {type(exc).__name__} on {request.method} {safe_endpoint}",
+                details={"request_id": req_id, "path": safe_endpoint, "error_type": type(exc).__name__},
             )
             if res.get("webhook_sent") or res.get("sentry_sent"):
                 _metrics_reg.record_alert("unhandled_exception")
@@ -409,6 +416,18 @@ def create_app(
             for k, v in raw_checks.items()
         }
         all_ok = bool(sanitized_checks) and all(v == "ok" for v in sanitized_checks.values())
+        if not all_ok:
+            failed = sorted(k for k, v in sanitized_checks.items() if v != "ok")
+            alerter = _get_alerter()
+            if alerter.is_configured():
+                res = alerter.send_alert(
+                    event="health_degraded",
+                    severity="error",
+                    message=f"Readiness health check degraded (failed={','.join(failed) or 'none'})",
+                    details={"failed_checks": failed, "checks": sanitized_checks},
+                )
+                if res.get("webhook_sent") or res.get("sentry_sent"):
+                    _metrics_reg.record_alert("health_degraded")
         code = status.HTTP_200_OK if all_ok else status.HTTP_503_SERVICE_UNAVAILABLE
         return JSONResponse(
             status_code=code,
@@ -416,7 +435,10 @@ def create_app(
         )
 
     @app.get("/metrics")
-    def metrics_endpoint(format: Optional[str] = Query(default=None)) -> Response:
+    def metrics_endpoint(
+        format: Optional[str] = Query(default=None),
+        _principal: APIPrincipal = Depends(_authenticate),
+    ) -> Response:
         tracker = _get_budget_tracker()
         daily_spend = tracker.get_daily_spend()
         if (format or "").strip().lower() == "json":

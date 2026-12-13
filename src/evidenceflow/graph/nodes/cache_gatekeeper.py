@@ -21,6 +21,7 @@ from evidenceflow.cache.validator import (
     validate_cache_hit,
 )
 from evidenceflow.graph.nodes.planner import extract_versions
+from evidenceflow.observability.logging import format_query_for_log
 from evidenceflow.state import Citation, EvidenceFlowState
 
 logger = logging.getLogger(__name__)
@@ -89,7 +90,7 @@ def cache_gatekeeper_node(state: EvidenceFlowState) -> Dict[str, Any]:
 
     if not lookup_result.hit or not lookup_result.answer:
         elapsed_ms = (time.perf_counter() - start_time) * 1000.0
-        logger.info("CacheGatekeeper: MISS for query='%s' (%.2f ms)", query[:50], elapsed_ms)
+        logger.info("CacheGatekeeper: MISS for query='%s' (%.2f ms)", format_query_for_log(query), elapsed_ms)
         audit_entry = {
             "node": "cache_gatekeeper",
             "action": "cache_miss",
@@ -153,7 +154,7 @@ def cache_gatekeeper_node(state: EvidenceFlowState) -> Dict[str, Any]:
     logger.info(
         "CacheGatekeeper: HIT [%s] for query='%s' (%.2f ms, 0 LLM tokens)",
         layer_name,
-        query[:50],
+        format_query_for_log(query),
         elapsed_ms,
     )
 

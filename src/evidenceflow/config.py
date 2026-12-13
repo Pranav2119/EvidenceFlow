@@ -10,7 +10,7 @@ Review fixes applied (2026-10-24):
 
 from functools import lru_cache
 from typing import Optional
-from pydantic import Field, computed_field, model_validator
+from pydantic import Field, computed_field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -212,6 +212,10 @@ class Settings(BaseSettings):
         default="json",
         description="Log formatter: 'json' (structured JSON) or 'text'",
     )
+    LOG_QUERY_TEXT: Optional[bool] = Field(
+        default=None,
+        description="Whether logs may include query snippets; defaults to False in production and True in development/test",
+    )
     DAILY_LLM_BUDGET_USD: float = Field(
         default=5.0,
         ge=0.0,
@@ -219,22 +223,42 @@ class Settings(BaseSettings):
     )
     ALERT_WEBHOOK_URL: str = Field(
         default="",
-        description="Optional webhook URL (Slack/Discord/HTTP) for unhandled error and budget cap alerts",
+        description="Optional webhook URL (Slack/Discord/HTTP) for error, health, quota, circuit-breaker, and budget alerts",
     )
     SENTRY_DSN: str = Field(
         default="",
-        description="Optional Sentry DSN for error and budget cap event alerts",
+        description="Optional Sentry DSN for error and monitoring alerts",
+    )
+    ALERT_COOLDOWN_SECONDS: int = Field(
+        default=300,
+        ge=0,
+        description="Minimum seconds between repeated alerts of the same event type (0 disables deduplication)",
     )
     GEMINI_INPUT_USD_PER_1M: float = Field(
-        default=0.10,
+        default=0.30,
         ge=0.0,
-        description="Configured Gemini input token pricing per 1M tokens in USD",
+        description="Configured Gemini input token pricing per 1M tokens in USD (gemini-3.5-flash-lite list rate)",
     )
     GEMINI_OUTPUT_USD_PER_1M: float = Field(
-        default=0.40,
+        default=2.50,
         ge=0.0,
-        description="Configured Gemini output token pricing per 1M tokens in USD",
+        description="Configured Gemini output token pricing per 1M tokens in USD (gemini-3.5-flash-lite list rate)",
     )
+
+    @field_validator("LOG_QUERY_TEXT", mode="before")
+    @classmethod
+    def _empty_log_query_text_to_none(cls, value):
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    def should_log_query_text(self) -> bool:
+        """Returns False in production unless explicitly enabled; defaults to True in dev/test."""
+        if self.LOG_QUERY_TEXT is not None:
+            return bool(self.LOG_QUERY_TEXT)
+        env = str(self.APP_ENV or "development").strip().lower()
+        return env not in {"production", "prod"}
+
     RETRIEVAL_LIMIT: int = Field(
         default=5,
         description="Max passages returned per retrieval query (D3-14: config-driven, not hardcoded in node)",

@@ -160,11 +160,16 @@ def test_append_only_triggers_reject_updates_and_deletes():
 
 # --- 2. Test Process-Restart Persistence & Thread Isolation ---
 
-def test_process_restart_persistence_and_thread_isolation():
+def test_process_restart_persistence_and_thread_isolation(monkeypatch):
     """
     Day 5 Req 6: Recreate the graph AND the database connection, then verify
     the same thread_id is recovered, and an isolated second thread cannot see it.
+    Forces offline fallback mode so restart-persistence does not depend on external Gemini quota.
     """
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.setattr(get_settings(), "GEMINI_API_KEY", "")
+
     thread_alpha = f"thread-alpha-{uuid.uuid4().hex[:8]}"
     thread_beta = f"thread-beta-{uuid.uuid4().hex[:8]}"
     conn_str = get_postgres_connection_string()
