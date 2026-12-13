@@ -10,8 +10,13 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from evidenceflow import bootstrap
-from evidenceflow.config import Settings
+from evidenceflow.cache.key_generator import generate_retrieval_key, generate_scope_key
+from evidenceflow.cache.manager import ScopedCacheManager
+from evidenceflow.cache.redis_stores import create_redis_client
+from evidenceflow.config import Settings, get_settings
+from evidenceflow.graph.nodes.cache_gatekeeper import set_cache_manager
 from evidenceflow.graph.nodes.retriever import retriever_node
+from evidenceflow.graph.workflow import run_pipeline
 from evidenceflow.ingestion import index_qdrant
 from evidenceflow.state import EvidenceFlowState
 from evidenceflow.storage.qdrant_client import EvidenceQdrantClient
@@ -174,3 +179,143 @@ def test_live_qdrant_hybrid_search_returns_scored_candidates():
     results = client.hybrid_search("What percentage of a table triggers automatic analyze?", version="16", limit=5)
     assert results
     assert any("autovacuum-analyze-scale-factor" in r["chunk_id"] for r in results)
+
+
+def test_cache_keys_scope_retrieval_mode_threshold_and_reranker():
+    q = "What is the default value of work_mem?"
+    base_scope = generate_scope_key(
+        q, "16", retrieval_mode="hybrid", score_threshold=0.35, reranker_model="Xenova/ms-marco-MiniLM-L-6-v2"
+    )
+    assert base_scope != generate_scope_key(
+        q, "16", retrieval_mode="dense", score_threshold=0.35, reranker_model="Xenova/ms-marco-MiniLM-L-6-v2"
+    )
+    assert base_scope != generate_scope_key(
+        q, "16", retrieval_mode="hybrid", score_threshold=0.60, reranker_model="Xenova/ms-marco-MiniLM-L-6-v2"
+    )
+    assert base_scope != generate_scope_key(
+        q, "16", retrieval_mode="hybrid", score_threshold=0.35, reranker_model="BAAI/bge-reranker-base"
+    )
+
+    base_ret = generate_retrieval_key(
+        q, "16", top_k=5, retrieval_mode="hybrid", score_threshold=0.35, reranker_model="Xenova/ms-marco-MiniLM-L-6-v2"
+    )
+    assert base_ret != generate_retrieval_key(
+        q, "16", top_k=5, retrieval_mode="dense", score_threshold=0.35, reranker_model="Xenova/ms-marco-MiniLM-L-6-v2"
+    )
+    assert base_ret != generate_retrieval_key(
+        q, "16", top_k=5, retrieval_mode="hybrid", score_threshold=0.50, reranker_model="Xenova/ms-marco-MiniLM-L-6-v2"
+    )
+
+
+def test_cached_dense_result_never_served_in_hybrid_mode_and_flushes_legacy(monkeypatch):
+    import uuid
+
+    settings = get_settings()
+    redis_client = create_redis_client(settings.REDIS_URL, require_redis=True)
+    prefix = f"evidenceflow:test:mode_iso:{uuid.uuid4().hex[:8]}"
+
+    # Simulate legacy v2 keys in Redis before upgrade (no cache_schema_version key)
+    legacy_key = f"{prefix}:l1_exact"
+    redis_client.hset(legacy_key, "stale-v2-entry", "{}")
+
+    cm = ScopedCacheManager(redis_client=redis_client, key_prefix=prefix)
+    # Upgrade flush must have deleted legacy v2 hash and stamped v3 schema marker
+    assert redis_client.get(f"{prefix}:cache_schema_version") == "v3"
+    assert redis_client.exists(legacy_key) == 0
+
+    set_cache_manager(cm)
+    query = "What is the default value of shared_buffers in PostgreSQL 16?"
+    try:
+        # 1. Populate cache under RETRIEVAL_MODE="dense"
+        monkeypatch.setattr(settings, "RETRIEVAL_MODE", "dense")
+        r_dense_1 = run_pipeline(
+            query=query, version="16", thread_id=f"{prefix}-d1", use_postgres_checkpointer=False, enable_cache=True, enable_memory=False
+        )
+        assert not r_dense_1.cache_hit and not r_dense_1.is_abstained
+
+        # Confirm dense mode warm-hits its own cached entry
+        r_dense_2 = run_pipeline(
+            query=query, version="16", thread_id=f"{prefix}-d2", use_postgres_checkpointer=False, enable_cache=True, enable_memory=False
+        )
+        assert r_dense_2.cache_hit is True
+
+        # 2. Switch to RETRIEVAL_MODE="hybrid": MUST NOT serve the cached dense answer
+        monkeypatch.setattr(settings, "RETRIEVAL_MODE", "hybrid")
+        r_hybrid_1 = run_pipeline(
+            query=query, version="16", thread_id=f"{prefix}-h1", use_postgres_checkpointer=False, enable_cache=True, enable_memory=False
+        )
+        assert r_hybrid_1.cache_hit is False, "Cached RETRIEVAL_MODE=dense answer leaked into RETRIEVAL_MODE=hybrid!"
+        assert not r_hybrid_1.is_abstained
+
+        # Second call in hybrid mode warms and hits hybrid cache
+        r_hybrid_2 = run_pipeline(
+            query=query, version="16", thread_id=f"{prefix}-h2", use_postgres_checkpointer=False, enable_cache=True, enable_memory=False
+        )
+        assert r_hybrid_2.cache_hit is True
+    finally:
+        set_cache_manager(None)
+        keys = list(redis_client.scan_iter(match=f"{prefix}:*"))
+        if keys:
+            redis_client.delete(*keys)
+
+
+def test_fast_skip_reranker_keeps_lexical_safety_guards():
+    class _SkipFakeHybrid:
+        def hybrid_search(self, query: str, version: str = "16", limit: int = 10, prefetch_limit: int = 20):
+            return [
+                {
+                    "chunk_id": "pg16-runtime-config-resource-shared-buffers",
+                    "title": "shared_buffers (integer)",
+                    "content": "Parameter: shared_buffers (integer)\nThe default is typically 128MB.",
+                    "score": 1.0,
+                    "version": version,
+                },
+                {
+                    "chunk_id": "pg16-runtime-config-resource-work-mem",
+                    "title": "work_mem (integer)",
+                    "content": "Parameter: work_mem (integer)\nDefault 4MB.",
+                    "score": 0.25,
+                    "version": version,
+                },
+            ]
+
+    class _FakeBM25:
+        def has_corpus_vocabulary(self, _v: str = "16") -> bool:
+            return True
+
+        def is_term_or_stem_in_corpus(self, term: str, _v: str = "16") -> bool:
+            return "quantum" not in term.lower()
+
+        def suggest_setting_name(self, _term: str):
+            return None
+
+    fake_bm25 = _FakeBM25()
+
+    fast_settings = SimpleNamespace(
+        RETRIEVAL_LIMIT=5,
+        RETRIEVAL_MODE="hybrid",
+        ENABLE_RERANKER=True,
+        HYBRID_PREFETCH_LIMIT=20,
+        RERANKER_CANDIDATE_POOL=6,
+        RERANKER_SKIP_MARGIN=0.15,
+        RERANKER_SKIP_MIN_SCORE=0.65,
+        RETRIEVAL_SCORE_THRESHOLD=0.35,
+    )
+
+    with (
+        patch("evidenceflow.graph.nodes.retriever.get_settings", return_value=fast_settings),
+        patch("evidenceflow.graph.nodes.retriever.get_evidence_qdrant_client", return_value=_SkipFakeHybrid()),
+        patch("evidenceflow.graph.nodes.retriever.get_bm25_index", return_value=fake_bm25),
+        patch(
+            "evidenceflow.graph.nodes.retriever.rerank_passages",
+            side_effect=AssertionError("Cross-encoder should be skipped when top1 - top2 >= 0.15 and top1 >= 0.65"),
+        ),
+    ):
+        ok_res = retriever_node(EvidenceFlowState(query="What is shared_buffers default?", target_version="16"))
+        assert ok_res["is_abstained"] is False
+        assert ok_res["audit_trail"][-1]["reranker_used"] is False
+
+        # Safety check must STILL reject unknown modifier 'quantum' even when reranker is skipped
+        bad_res = retriever_node(EvidenceFlowState(query="How does shared_buffers enable quantum caching?", target_version="16"))
+        assert bad_res["is_abstained"] is True
+        assert bad_res["abstention_code"] == "MISSING_KEYWORD"

@@ -25,13 +25,16 @@ def generate_scope_key(
     guardrail_version: str = "v1.0",
     secret_salt: str = "evidenceflow-salt",
     intent: str = "query",
+    retrieval_mode: str = "hybrid",
+    score_threshold: float = 0.35,
+    reranker_model: str = "Xenova/ms-marco-MiniLM-L-6-v2",
 ) -> str:
     """
-    Computes a v2 HMAC-SHA256 key for literal query text and existing scope fields.
-    The namespace separates entries from the old lossy query-normalization format.
+    Computes a v3 HMAC-SHA256 key binding literal query text, version scope,
+    config/guardrail versions, and retrieval configuration (mode, threshold, reranker).
 
     Payload format:
-        SCOPE:v2|I:{intent}|V:{sorted_versions}|CFG:{config_version}|GD:{guardrail_version}|Q:{norm_q}
+        SCOPE:v3|I:{intent}|V:{sorted_versions}|CFG:{config_version}|GD:{guardrail_version}|RM:{mode}|TH:{thresh}|RR:{reranker}|Q:{norm_q}
     """
     norm_q = normalize_query(query)
 
@@ -47,7 +50,12 @@ def generate_scope_key(
     else:
         sorted_versions = str(target_versions).strip()
 
-    payload = f"SCOPE:v2|I:{intent}|V:{sorted_versions}|CFG:{config_version}|GD:{guardrail_version}|Q:{norm_q}"
+    clean_mode = str(retrieval_mode or "hybrid").strip().lower()
+    clean_reranker = str(reranker_model or "none").strip()
+    payload = (
+        f"SCOPE:v3|I:{intent}|V:{sorted_versions}|CFG:{config_version}|GD:{guardrail_version}"
+        f"|RM:{clean_mode}|TH:{float(score_threshold):.4f}|RR:{clean_reranker}|Q:{norm_q}"
+    )
 
     return hmac.new(
         secret_salt.encode("utf-8"),
@@ -61,10 +69,13 @@ def generate_retrieval_key(
     target_versions: Union[Sequence[str], str, None] = "16",
     top_k: int = 5,
     secret_salt: str = "evidenceflow-salt",
+    retrieval_mode: str = "hybrid",
+    score_threshold: float = 0.35,
+    reranker_model: str = "Xenova/ms-marco-MiniLM-L-6-v2",
 ) -> str:
     """
-    Computes a v2 HMAC-SHA256 key for Layer 3 Retrieval cache.
-    Binds literal query text, version scope filter, and top_k limit.
+    Computes a v3 HMAC-SHA256 key for Layer 3 Retrieval cache.
+    Binds literal query text, version scope filter, top_k, and retrieval config.
     """
     norm_q = normalize_query(query)
     if target_versions is None:
@@ -74,7 +85,12 @@ def generate_retrieval_key(
     else:
         sorted_versions = ",".join(sorted(str(v).strip() for v in target_versions if str(v).strip())) or "any"
 
-    payload = f"RETRIEVAL:v2|V:{sorted_versions}|K:{top_k}|Q:{norm_q}"
+    clean_mode = str(retrieval_mode or "hybrid").strip().lower()
+    clean_reranker = str(reranker_model or "none").strip()
+    payload = (
+        f"RETRIEVAL:v3|V:{sorted_versions}|K:{top_k}"
+        f"|RM:{clean_mode}|TH:{float(score_threshold):.4f}|RR:{clean_reranker}|Q:{norm_q}"
+    )
     return hmac.new(
         secret_salt.encode("utf-8"),
         payload.encode("utf-8"),

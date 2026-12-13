@@ -37,6 +37,20 @@ def normalize_token(token: str) -> str:
     return re.sub(r"[-_]", "", token.lower())
 
 
+def _matches_explicit_guc(item: Dict[str, Any], targets: List[str]) -> bool:
+    """Return True when passage directly defines one of the target underscore GUC names."""
+    raw_cid = str(item.get("chunk_id", "")).lower()
+    raw_title = str(item.get("title", "")).lower()
+    raw_content = str(item.get("content", "")).lower()
+    return any(
+        bool(re.search(r"-runtime-config-[a-z0-9]+-" + re.escape(t.replace("_", "-")) + r"$", raw_cid))
+        or (raw_cid.endswith("-" + t.replace("_", "-")) and not raw_title)
+        or bool(re.search(r"\b" + re.escape(t) + r"\b", raw_title))
+        or bool(re.search(r"^\s*parameter:\s*" + re.escape(t) + r"\b", raw_content, re.MULTILINE))
+        for t in targets
+    )
+
+
 def extract_distinctive_query_terms(query: str) -> Set[str]:
     """
     Extracts informative keywords from query excluding stopwords and generic phrasing.
@@ -197,6 +211,9 @@ def _retrieve_hybrid(state: EvidenceFlowState, limit: Optional[int] = None) -> D
     threshold = float(getattr(settings, "RETRIEVAL_SCORE_THRESHOLD", 0.35))
     use_reranker = bool(getattr(settings, "ENABLE_RERANKER", True))
     prefetch_limit = int(getattr(settings, "HYBRID_PREFETCH_LIMIT", 20))
+    rerank_pool_limit = int(getattr(settings, "RERANKER_CANDIDATE_POOL", 6) or 6)
+    skip_margin = float(getattr(settings, "RERANKER_SKIP_MARGIN", 0.15))
+    skip_min_score = float(getattr(settings, "RERANKER_SKIP_MIN_SCORE", 0.65))
 
     query = state.query
     target_version = state.target_version or "16"
@@ -205,7 +222,7 @@ def _retrieve_hybrid(state: EvidenceFlowState, limit: Optional[int] = None) -> D
 
     has_explicit_param = bool(re.search(r"\b[a-z][a-z0-9]*_[a-z0-9_]+\b", query.lower()))
     search_limit = retrieval_limit if (limit is not None or has_explicit_param) else max(retrieval_limit, 8)
-    rerank_pool = max(10, search_limit)
+    rerank_pool = max(rerank_pool_limit, search_limit)
     allow_release_notes = is_release_notes_query(query) or not (
         has_explicit_param
         or bool(re.search(r"\b(?:default|defaults|setting|settings|parameter|parameters)\b", query, re.IGNORECASE))
@@ -256,7 +273,7 @@ def _retrieve_hybrid(state: EvidenceFlowState, limit: Optional[int] = None) -> D
                     prior_pool.append(p)
         candidates = target_pool + prior_pool[:5]
     else:
-        candidates = list(cand_by_id.values())[:10]
+        candidates = list(cand_by_id.values())[:rerank_pool_limit]
 
     # Guardrail Check 1: Empty retrieval results
     if not candidates:
@@ -279,26 +296,34 @@ def _retrieve_hybrid(state: EvidenceFlowState, limit: Optional[int] = None) -> D
             "audit_trail": existing_audit + [{"node": "retriever", "action": "abstained", "code": "MISSING_KEYWORD", "reason": fail_reason}],
         }
 
-    # Cross-encoder rerank bounded candidate pool
-    ranked = rerank_passages(query, candidates) if use_reranker else [
-        {**p, "rerank_score": float(p.get("score", 0.0))} for p in candidates
-    ]
-
-    # Exact GUC identifier tie-breaker / promotion with strict word/slug boundary matching
+    # Exact GUC identifiers mentioned in query; avoid skipping reranker if RRF #1 is a secondary/related setting
     param_matches = re.findall(r"\b[a-z][a-z0-9_]{2,}[a-z0-9]\b", query.lower())
     raw_targets = list(dict.fromkeys(p for p in param_matches if "_" in p))
+    top1_matches_explicit = (not raw_targets) or _matches_explicit_guc(candidates[0], raw_targets)
+
+    # Skip cross-encoder when hybrid RRF top score clears min score, leads #2 by margin, and matches explicit GUC
+    top1_rrf = float(candidates[0].get("score", 0.0))
+    top2_rrf = float(candidates[1].get("score", 0.0)) if len(candidates) > 1 else 0.0
+    reranker_skipped = bool(
+        use_reranker
+        and has_hybrid
+        and not is_comparative
+        and top1_matches_explicit
+        and skip_margin > 0.0
+        and top1_rrf >= skip_min_score
+        and (top1_rrf - top2_rrf) >= skip_margin
+    )
+    if use_reranker and not reranker_skipped:
+        ranked = rerank_passages(query, candidates)
+        active_threshold = threshold
+    else:
+        ranked = [{**p, "rerank_score": float(p.get("score", 0.0))} for p in candidates]
+        active_threshold = skip_min_score if reranker_skipped else threshold
+
+    # Exact GUC identifier tie-breaker / promotion with strict word/slug boundary matching
     if raw_targets:
         for item in ranked:
-            raw_cid = str(item.get("chunk_id", "")).lower()
-            raw_title = str(item.get("title", "")).lower()
-            raw_content = str(item.get("content", "")).lower()
-            exact_hit = any(
-                bool(re.search(r"-runtime-config-[a-z0-9]+-" + re.escape(t.replace("_", "-")) + r"$", raw_cid))
-                or raw_cid.endswith("-" + t.replace("_", "-")) and not raw_title
-                or bool(re.search(r"\b" + re.escape(t) + r"\b", raw_title))
-                or bool(re.search(r"^\s*parameter:\s*" + re.escape(t) + r"\b", raw_content, re.MULTILINE))
-                for t in raw_targets
-            )
+            exact_hit = _matches_explicit_guc(item, raw_targets)
             item["_sort_score"] = float(item.get("rerank_score", 0.0)) + (1.0 if exact_hit else 0.0)
         ranked.sort(key=lambda item: item["_sort_score"], reverse=True)
         for item in ranked:
@@ -306,8 +331,8 @@ def _retrieve_hybrid(state: EvidenceFlowState, limit: Optional[int] = None) -> D
 
     max_rerank_score = max((float(p.get("rerank_score", 0.0)) for p in ranked), default=0.0)
 
-    # Guardrail Check 2: Calibrated score cutoff for cross-encoder sigmoid scores
-    if max_rerank_score < threshold:
+    # Guardrail Check 2: Calibrated score cutoff
+    if max_rerank_score < active_threshold:
         if has_explicit_param:
             param_match = re.search(r"\b[a-z][a-z0-9]*_[a-z0-9_]+\b", query.lower())
             version_missing = _maybe_version_missing_result(
@@ -320,8 +345,8 @@ def _retrieve_hybrid(state: EvidenceFlowState, limit: Optional[int] = None) -> D
             if version_missing is not None:
                 return version_missing
         fail_reason = (
-            f"Retrieval Guardrail: Highest cross-encoder confidence ({max_rerank_score:.4f}) is below "
-            f"the calibrated threshold ({threshold:.2f})."
+            f"Retrieval Guardrail: Highest retrieval confidence ({max_rerank_score:.4f}) is below "
+            f"the calibrated threshold ({active_threshold:.2f})."
         )
         return {
             "retrieved_passages": [],
@@ -332,9 +357,9 @@ def _retrieve_hybrid(state: EvidenceFlowState, limit: Optional[int] = None) -> D
                 "node": "retriever",
                 "action": "abstained_low_confidence",
                 "code": "LOW_SCORE",
-                "score_scale": "cross_encoder_sigmoid",
+                "score_scale": "hybrid_rrf" if reranker_skipped else "cross_encoder_sigmoid",
                 "max_score": max_rerank_score,
-                "threshold": threshold,
+                "threshold": active_threshold,
                 "reason": fail_reason,
             }],
         }
@@ -357,9 +382,9 @@ def _retrieve_hybrid(state: EvidenceFlowState, limit: Optional[int] = None) -> D
         and bm25_idx.has_corpus_vocabulary(target_version)
         and not ooc_fn(t, target_version)
     ]
-    # Allow a single non-underscore paraphrase synonym only when cross-encoder is strongly confident (>= 0.85)
+    # Allow a single non-underscore paraphrase synonym only when cross-encoder ran and scored >= 0.85
     ooc_blocks = [t for t in out_of_corpus_terms if "_" in t] or (
-        out_of_corpus_terms if (max_rerank_score < 0.85 or len(out_of_corpus_terms) > 1) else []
+        out_of_corpus_terms if (reranker_skipped or max_rerank_score < 0.85 or len(out_of_corpus_terms) > 1) else []
     )
     if len(unmatched_terms) == len(distinctive_terms) or any("_" in t for t in unmatched_terms) or ooc_blocks:
         param_match = re.search(r"\b[a-z][a-z0-9]*_[a-z0-9_]+\b", query.lower())
@@ -396,8 +421,9 @@ def _retrieve_hybrid(state: EvidenceFlowState, limit: Optional[int] = None) -> D
         }
 
     effective_limit = (search_limit + 2) if is_comparative else search_limit
-    # Filter out low-confidence sub-threshold tail passages to avoid distracting contradiction/writer nodes
-    qualified = [p for p in ranked if float(p.get("rerank_score", 0.0)) >= threshold]
+    # Filter out low-confidence tail passages; RRF secondary ranks span lower [0.25+] scores than cross-encoder [0.35+]
+    tail_cutoff = 0.25 if reranker_skipped else active_threshold
+    qualified = [p for p in ranked if float(p.get("rerank_score", 0.0)) >= tail_cutoff]
     top_passages = (qualified or ranked[:1])[:effective_limit]
     return {
         "retrieved_passages": top_passages,
@@ -408,6 +434,7 @@ def _retrieve_hybrid(state: EvidenceFlowState, limit: Optional[int] = None) -> D
             "node": "retriever",
             "action": "passages_retrieved",
             "retrieval_mode": "hybrid",
+            "reranker_used": bool(use_reranker and not reranker_skipped),
             "target_version": target_version,
             "max_score": max_rerank_score,
             "count": len(top_passages),

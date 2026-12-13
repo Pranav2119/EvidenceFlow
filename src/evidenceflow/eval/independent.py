@@ -187,6 +187,9 @@ def run_independent_suite(
     enable_structured_fast_path: bool = False,
     delay_seconds: float = 0.0,
     limit: Optional[int] = None,
+    repeats: int = 1,
+    skip_warmup: bool = True,
+    stop_on_quota: bool = False,
 ) -> Dict[str, Any]:
     """Executes an IndependentEvalCase dataset through run_pipeline and aggregates metrics."""
     import json
@@ -215,21 +218,65 @@ def run_independent_suite(
             settings.GEMINI_API_KEY = ""
         settings.ENABLE_STRUCTURED_FAST_PATH = enable_structured_fast_path
 
+        quota_exhausted = False
+        unreliable_from_case: Optional[str] = None
         for idx, case in enumerate(cases, start=1):
             # Do not pass explicit version hint for version_missing cases so pipeline resolves default scope.
             ver = case.version_scope[-1] if (len(case.version_scope) == 1 and case.category != "version_missing") else None
-            t0 = time.perf_counter()
-            state = run_pipeline(
-                query=case.question,
-                version=ver,
-                thread_id=f"ind-{case.id}",
-                use_postgres_checkpointer=False,
-                enable_memory=False,
-                enable_cache=False,
-                enable_structured_fast_path=enable_structured_fast_path,
-            )
-            dur_ms = (time.perf_counter() - t0) * 1000.0
-            latencies.append(dur_ms)
+            if not skip_warmup:
+                _ = run_pipeline(
+                    query=case.question,
+                    version=ver,
+                    thread_id=f"ind-{case.id}-warmup",
+                    use_postgres_checkpointer=False,
+                    enable_memory=False,
+                    enable_cache=False,
+                    enable_structured_fast_path=enable_structured_fast_path,
+                )
+
+            case_lats: List[float] = []
+            state = None
+            for rep in range(max(1, repeats)):
+                t0 = time.perf_counter()
+                state = run_pipeline(
+                    query=case.question,
+                    version=ver,
+                    thread_id=f"ind-{case.id}-r{rep}",
+                    use_postgres_checkpointer=False,
+                    enable_memory=False,
+                    enable_cache=False,
+                    enable_structured_fast_path=enable_structured_fast_path,
+                )
+                dur_ms = (time.perf_counter() - t0) * 1000.0
+                latencies.append(dur_ms)
+                case_lats.append(dur_ms)
+
+                if gemini_enabled:
+                    audit = getattr(state, "audit_trail", [])
+                    llm_err = any(
+                        isinstance(s, dict) and s.get("node") == "answer_writer" and s.get("llm_status") in {"error", "circuit_open"}
+                        for s in audit
+                    )
+                    if llm_err and not quota_exhausted:
+                        quota_exhausted = True
+                        unreliable_from_case = case.id
+
+            assert state is not None
+            dur_ms = case_lats[-1]
+            if quota_exhausted and stop_on_quota:
+                case_records.append({
+                    "id": case.id,
+                    "category": case.category,
+                    "group_id": case.group_id,
+                    "expected_decision": case.expected_decision,
+                    "observed_decision": "unreliable_quota",
+                    "decision_correct": False,
+                    "unreliable": True,
+                    "target_version": getattr(state, "target_version", None),
+                    "abstention_code": getattr(state, "abstention_code", None),
+                    "latency_ms": round(dur_ms, 2),
+                })
+                break
 
             retrieved_ids = [
                 str(p.get("chunk_id") or p.get("id") or "")
@@ -271,6 +318,7 @@ def run_independent_suite(
                 "gold_in_top5": gold_in_top5,
                 "reciprocal_rank": rr,
                 "retrieved_chunk_ids": retrieved_ids,
+                "unreliable": quota_exhausted,
                 "draft_answer": state.draft_answer,
             })
 
@@ -311,6 +359,10 @@ def run_independent_suite(
         "dataset_sha256": meta["dataset_sha256"],
         "gemini_mode": "ON" if gemini_enabled else "OFF",
         "structured_fast_path": enable_structured_fast_path,
+        "repeats": repeats,
+        "warmup_discarded": not skip_warmup,
+        "quota_exhausted": quota_exhausted,
+        "unreliable_from_case": unreliable_from_case,
         "metrics": {
             **summary,
             "retrieval_evaluated_cases": len(ret_eval),
@@ -394,6 +446,9 @@ def main() -> None:
     parser.add_argument("--enable-fast-path", action="store_true")
     parser.add_argument("--delay", type=float, default=1.5)
     parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument("--repeats", type=int, default=1)
+    parser.add_argument("--with-warmup", action="store_true", help="Discard one warm-up call per question before timed repeats")
+    parser.add_argument("--stop-on-quota", action="store_true", help="Stop immediately if Gemini returns an error/circuit_open status")
     parser.add_argument("--output", type=str, default=None)
     parser.add_argument("--export-review-md", type=str, default=None, help="Write a Markdown SME review worksheet instead of running eval")
     args = parser.parse_args()
@@ -412,6 +467,9 @@ def main() -> None:
         enable_structured_fast_path=args.enable_fast_path,
         delay_seconds=args.delay,
         limit=args.limit,
+        repeats=args.repeats,
+        skip_warmup=not args.with_warmup,
+        stop_on_quota=args.stop_on_quota,
     )
     m = res["metrics"]
     print(f"Dataset: {res['dataset_file']} ({m['total_cases']} cases) | Gemini={res['gemini_mode']} | FastPath={res['structured_fast_path']}")

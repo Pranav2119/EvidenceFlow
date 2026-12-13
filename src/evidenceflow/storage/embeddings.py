@@ -12,14 +12,21 @@ from evidenceflow.config import get_settings
 _fastembed_model = None
 
 
+def _configured_threads() -> int | None:
+    raw = (os.getenv("FASTEMBED_THREADS") or "").strip()
+    if raw:
+        val = int(raw)
+        return val if val > 0 else None
+    cfg_val = int(getattr(get_settings(), "FASTEMBED_THREADS", 4) or 0)
+    return cfg_val if cfg_val > 0 else None
+
+
 def _get_fastembed_model():
     global _fastembed_model
     if _fastembed_model is None:
         from fastembed import TextEmbedding
 
-        raw_threads = (os.getenv("FASTEMBED_THREADS") or "").strip()
-        threads = int(raw_threads) if raw_threads and int(raw_threads) > 0 else None
-        _fastembed_model = TextEmbedding(model_name="BAAI/bge-small-en-v1.5", threads=threads)
+        _fastembed_model = TextEmbedding(model_name="BAAI/bge-small-en-v1.5", threads=_configured_threads())
     return _fastembed_model
 
 
@@ -107,9 +114,7 @@ def _get_sparse_model(model_name: str | None = None) -> Any:
     if name not in _sparse_models:
         from fastembed import SparseTextEmbedding
 
-        raw_threads = (os.getenv("FASTEMBED_THREADS") or "").strip()
-        threads = int(raw_threads) if raw_threads and int(raw_threads) > 0 else None
-        _sparse_models[name] = SparseTextEmbedding(model_name=name, threads=threads)
+        _sparse_models[name] = SparseTextEmbedding(model_name=name, threads=_configured_threads())
     return _sparse_models[name]
 
 
@@ -137,9 +142,7 @@ def _get_reranker(model_name: str | None = None) -> Any:
     if name not in _rerank_models:
         from fastembed.rerank.cross_encoder import TextCrossEncoder
 
-        raw_threads = (os.getenv("FASTEMBED_THREADS") or "").strip()
-        threads = int(raw_threads) if raw_threads and int(raw_threads) > 0 else None
-        _rerank_models[name] = TextCrossEncoder(model_name=name, threads=threads)
+        _rerank_models[name] = TextCrossEncoder(model_name=name, threads=_configured_threads())
     return _rerank_models[name]
 
 
