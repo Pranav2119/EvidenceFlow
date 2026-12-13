@@ -6,95 +6,74 @@
 [![PostgreSQL](https://img.shields.io/badge/database-PostgreSQL--16-blue.svg)](https://www.postgresql.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-**EvidenceFlow AI** is an inspectable research-assistance prototype for complex, multi-turn technical questions over versioned PostgreSQL documentation (versions 14, 15, and 16).
+**EvidenceFlow AI** is an inspectable, verification-first RAG system for versioned PostgreSQL technical questions (versions 14, 15, and 16).
 
 > [!IMPORTANT]
-> **Evaluation-driven prototype (post-review results recorded).** Code repairs through commit `f116f16` passed full Docker-backed CI, and controlled evaluations are now recorded on both the v1.1 development set and the frozen 20-question single-turn test split ([benchmark_test_frozen_20.json](data/benchmarks/benchmark_test_frozen_20.json), cache/memory/checkpointer OFF): with **Gemini ON** (`gemini-3.5-flash-lite`), **20/20 (100.0%)** answer/refusal decision accuracy, **13/13 (100.0%)** expected-value presence, **100.0% Recall@5**, **1.0000 MRR**, **100.0%** citation precision/coverage, and **0/7** unexpected answers (**1665.5 ms** median all-call / **2145.4 ms** answered); with **Gemini OFF**, **20/20 (100.0%)** decision accuracy and **10/13 (76.9%)** expected-value presence (**179.6 ms** median). This verifies single-turn retrieval, guardrails, and deterministic L1/L1.5 checks—not production readiness, independent human semantic-entailment grading, or re-certified Tier 2/3 multi-turn ablation claims. See [docs/ROADMAP.md](docs/ROADMAP.md) and [docs/experiments.md](docs/experiments.md).
+> **Verified Baseline Highlights (Phase 5 Hybrid + Phase 7 API/UI):**
+> - **Dev 40 (`Gemini OFF`, 3-rep + warm-up):** **40/40 (100.0%)** decision accuracy, **24/24 (100.0%)** expected-value presence, **0.0%** unexpected answers, **284.0 ms** median latency. (**Gemini ON:** **39/40 (97.5%)** decision accuracy, **100.0%** value accuracy, `1` partial-question wording issue on `d22`.)
+> - **Frozen 20 (`Gemini OFF`, 3-rep + warm-up):** **20/20 (100.0%)** decision accuracy, **13/13 (100.0%)** expected-value presence, **0.0%** unexpected answers, **210.7 ms** median latency. (**Gemini ON:** **19/20 (95.0%)** decision accuracy, **0/7 (0.0%)** unexpected answers.)
+> - **Clean Unseen 50 ([benchmark_fresh_unseen_50.json](data/benchmarks/benchmark_fresh_unseen_50.json)):** **97.30% Recall@1**, **100.0% Recall@5**, **0.9865 MRR**, **0.0% (0/13)** unexpected answers; with **Gemini ON (`gemini-3.5-flash-lite`)**, **94.0%** decision accuracy and **90.0%** qualifier preservation. See [baselines/README.md](baselines/README.md) and [docs/known-limitations.md](docs/known-limitations.md).
 
-The baseline path combines:
-1. **Rule-Based Guardrails & Abstention Routing**: Checks inputs and retrieved evidence, with refusal paths for detected unsafe or unsupported requests.
-2. **Hybrid Retrieval (Dense + BM25)**: Combines 384-dimensional Qdrant dense retrieval with local Okapi BM25 rankings through Reciprocal Rank Fusion (RRF).
-3. **L1 & L1.5 Citation and Value Checks**: Checks cited passages and nearby quantity/setting matches. Known validation gaps remain under review; passing these checks is not proof that every claim is supported.
-4. **Step Ledger & PostgreSQL Checkpointing**: Stores conversation checkpoints through `PostgresSaver` and records step and claim-evidence data in PostgreSQL. Token-accounting coverage still needs validation before total-cost claims.
-
-The deterministic verifier checks complete value tokens, including single-digit
-counts and supported number-word/unit equivalents: `8MB` is not `128MB`, and `1`
-is not `-1` or `0.1`. Explicit version/section labels, list numbering, and citation
-IDs are excluded as metadata; genuine counts such as a default of `16` are checked.
-Substantive text after the final citation is rejected with `FAKE_CITATION`, while
-punctuation and Markdown closing characters alone are allowed. Put each citation
-after the claim it supports; uncited explanatory or polite footers are not exempt.
-
-Comparative offline fallback renders each version's source as a separately cited
-answer and abstains if either source lacks the requested attribute. It does not
-append an unchecked contradiction-analysis explanation. These remain rule-based
-presence/binding checks, not a complete semantic-entailment judgment.
+The production path combines:
+1. **Input Guardrails & Thread Isolation**: Blocks prompt injections, unsupported versions, and off-domain inputs before retrieval, while binding HTTP `thread_id` ownership in a dedicated non-evicting Redis instance (`redis-security`).
+2. **Qdrant Native Hybrid Search + Cross-Encoder Reranking**: Queries version-filtered Qdrant named vectors (`dense` `BAAI/bge-small-en-v1.5` + `sparse` `Qdrant/bm25` fused with RRF), reranked via `Xenova/ms-marco-MiniLM-L-6-v2` with exact-GUC fast-skip optimization (`Option 4`, `< 300 ms` offline median) or legacy `RETRIEVAL_MODE=dense`.
+3. **5-Layer Scoped Redis Cache (`v3`)**: Keys exact (`L1`) and retrieval (`L3`) entries by normalized query, version scope, retrieval mode, score threshold, and reranker model, validating cited passage SHA-256 hashes against PostgreSQL/Qdrant before serving hits at `$0` cost.
+4. **L1/L1.5 & Selective L2 Verification + Append-Only Audit**: Enforces verbatim chunk-ID citations, typed numeric/unit verification, and selective cross-version/multi-source L2 arbitration before recording immutable `turns`, `step_ledger`, and `claim_audit` rows in PostgreSQL (and optional Neo4j memory).
 
 ---
 
 ## Architecture Overview
 
-```
-User Query
-   │
-   ▼
-[memory_resolver] (Optional Neo4j follow-up rewrite + pre-flight guard) ──► [abstention] ──► END
-   │
-   ▼
-[input_guardrail] ──(Injections / Unsupported Version / Out-of-Scope)──► [abstention] ──► END
-   │ (Safe)
-   ▼
-[cache_gatekeeper] (Optional; in-memory 5-layer ScopedCacheManager + live DB SHA-256 check)
-   │ (Valid Hit ──► END)
-   ▼ (Miss / Disabled)
-[structured_router] (Optional ENABLE_STRUCTURED_FAST_PATH=true Postgres fact lookup ──► [verifier])
-   │ (RAG Path)
-   ▼
-[planner] (Deterministic version scope + parameter sub-queries)
-   │
-   ▼
-[retriever] (Qdrant Dense + Local BM25 RRF) ──(Low Score / Missing Keyword)──► [abstention] ──► END
-   │ (Passages Retrieved)
-   ▼
-[contradiction_analyst] (Gemini / Deterministic cross-version diff)
-   │
-   ▼
-[answer_writer] (Gemini Flash-Lite / Fail-Closed Deterministic Fallback)
-   │ (Draft Answer + Inline [^chunk_id] Citations)
-   ▼
-[verifier] (Deterministic L1 Citation + L1.5 Typed Value Checks) ──(FAIL)──► [abstention] ──► END
-   │ (PASS)
-   ▼
-[judge] (Selective L2 Arbitration on contested/multi-source claims) ──(REJECTED)──► [abstention] ──► END
-   │ (AFFIRMED / Bypassed)
-   ▼
-[END] (Answer Delivered + Sync Postgres Turn/Step/Claim Persistence + Neo4j Memory + In-Memory Cache)
-```
+```mermaid
+flowchart TB
+    UI["Streamlit Demo UI (src/evidenceflow/ui/streamlit_app.py)"] -->|POST /v1/query + X-API-Key| API["FastAPI Server :8000 (/v1/query, /health, /metrics)"]
+    API -->|Auth + Rate Limit + Thread Owner| SEC["Redis Security :6380 (noeviction)"]
+    API -->|Run Turn| MR["memory_resolver (Optional Neo4j rewrite)"]
 
-> [!NOTE]
-> **Current runtime boundaries:**
-> - **In-memory cache:** `ScopedCacheManager` currently stores all 5 cache layers (`L1_EXACT`, `L2_SEMANTIC`, `L3_RETRIEVAL`, `L4_EMBEDDING`, `L5_CLAIM`) in process-local Python memory (`OrderedDict` / `list` / `dict`), so cached entries reset on restart. Cited passage hashes are validated against PostgreSQL/Qdrant.
-> - **CLI & MCP interfaces:** Queries run via the Python CLI (`evidenceflow.graph.workflow`) or FastMCP servers (`corpus-mcp`, `memory-cache-mcp`, `external-metadata-mcp`); there is no HTTP/REST API server yet.
-> - **Docker Compose scope:** `docker compose up -d` starts the three backing databases (PostgreSQL, Qdrant, Neo4j); migrations, corpus indexing, and Python commands run on the host.
+    MR -->|Follow-up error| ABS["abstention"]
+    MR -->|Query| IG["input_guardrail (Injection / Version / Scope)"]
+    IG -->|Blocked| ABS
+    IG -->|Safe| CG["cache_gatekeeper (Redis :6379 L1-L5 v3 + SHA-256 check)"]
+    CG -->|Validated Hit| OUT["Deliver Response + Cost ($0)"]
+
+    CG -->|Miss / Disabled| SR{"structured_router (ENABLE_STRUCTURED_FAST_PATH)"}
+    SR -->|Fast-path hit| VER
+    SR -->|RAG Path| PLN["planner (Version scope + sub-queries)"]
+    PLN --> RET["retriever (Qdrant Dense+Sparse RRF + MiniLM Reranker)"]
+    RET -->|LOW_SCORE / MISSING_KEYWORD / VERSION_MISSING| ABS
+    RET -->|Passages| CA["contradiction_analyst"]
+    CA --> AW["answer_writer (Gemini / Offline Fallback)"]
+    AW --> VER["verifier (L1 Citation + L1.5 Typed Value)"]
+    VER -->|FAIL| ABS
+    VER -->|PASS| JDG{"judge (Selective L2 Arbitration)"}
+    JDG -->|REJECTED| ABS
+    JDG -->|AFFIRMED / Bypassed| OUT
+    ABS --> OUT
+
+    OUT --> PG["PostgreSQL :5432 (Checkpoints, turns, step_ledger, claim_audit)"]
+    OUT --> NEO["Neo4j :7687 (Entity & Claim Memory)"]
+    RET --- QD["Qdrant :6333 (dense + sparse vectors)"]
+    API --> OBS["Prometheus /metrics + Alerting"]
+```
 
 ---
 
 ## Run with Docker
 
-You can run the full stack (PostgreSQL, Qdrant, Neo4j, Redis cache, isolated Security Redis, and the FastAPI app) with a single Docker Compose command. All services bind to `127.0.0.1` only.
+You can run the full stack (`postgres`, `qdrant`, `neo4j`, `redis`, `redis-security`, and `app` exposing FastAPI on `:8000`) with one Docker Compose command. All backing stores bind to `127.0.0.1` only.
 
 ### 1. Create `.env` and fill in your credentials
 ```powershell
 Copy-Item .env.example .env
 ```
-Open `.env` and replace all passwords and keys (`POSTGRES_PASSWORD`, `POSTGRES_APP_PASSWORD`, `QDRANT_API_KEY`, `NEO4J_PASSWORD`, `REDIS_PASSWORD`, `REDIS_SECURITY_PASSWORD`, `API_KEY`, and optionally `GEMINI_API_KEY`).  
-`docker compose up` will fail immediately with a clear error if `.env` or any required secret is missing.
+Open `.env` and replace placeholder secrets (`POSTGRES_PASSWORD`, `POSTGRES_APP_PASSWORD`, `QDRANT_API_KEY`, `NEO4J_PASSWORD`, `REDIS_PASSWORD`, `REDIS_SECURITY_PASSWORD`, `API_KEY`, and optionally `GEMINI_API_KEY`).  
+`docker compose up` fails immediately with a clear message if `.env` or any required secret is missing.
 
 ### 2. Start the stack
 ```powershell
 docker compose up -d --wait
 ```
-On first boot against clean volumes, the `app` container automatically runs PostgreSQL migrations, sets up the Neo4j schema, and loads the pre-computed Qdrant vectors (falling back to live FastEmbed indexing only if the bundle is missing or mismatched). Subsequent restarts skip Qdrant indexing.
+On first boot against clean volumes, the `app` container automatically runs PostgreSQL migrations, initializes the Neo4j schema, and loads the pre-computed Qdrant hybrid bundle ([chunks_fastembed_vectors.npz](data/processed/chunks_fastembed_vectors.npz)), falling back to live indexing only if the bundle is missing or mismatched. Subsequent restarts skip Qdrant indexing.
 
 ### 3. Check `/health`
 ```bash
@@ -112,6 +91,14 @@ curl -s -X POST http://127.0.0.1:8000/v1/query \
   -H "X-API-Key: <your-API_KEY>" \
   -d '{"query":"What is the default value of shared_buffers in PostgreSQL 16?","version":"16"}'
 ```
+
+### 5. Launch the Local Streamlit Demo Page
+With the FastAPI service running (via `docker compose up -d --wait` or `uv run uvicorn evidenceflow.api.app:app --host 127.0.0.1 --port 8000`):
+```powershell
+uv sync --frozen
+uv run streamlit run src/evidenceflow/ui/streamlit_app.py
+```
+Open `http://127.0.0.1:8501` to ask questions or click built-in examples (normal, **version-mixup**, and **unsafe prompt-injection** cases), inspect the **VERIFIED / ABSTAINED badge**, view expandable cited sources and SHA-256 hashes, and track per-request latency and cost.
 
 ---
 

@@ -1,0 +1,182 @@
+"""Streamlit demo frontend for EvidenceFlow AI calling FastAPI /v1/query."""
+
+from __future__ import annotations
+
+import os
+from typing import Any, Dict, Optional
+
+from dotenv import load_dotenv
+import streamlit as st
+
+from evidenceflow.ui import client as ui_client
+from evidenceflow.ui.client import (
+    DEFAULT_API_URL,
+    EXAMPLE_QUESTIONS,
+    ApiClientError,
+    format_cost_display,
+    format_latency_display,
+    format_verification_badge,
+)
+
+load_dotenv(override=False)
+
+VERSION_OPTIONS = ["Auto-detect", "16", "15", "14"]
+
+
+def _initial_api_key() -> str:
+    return (os.getenv("EVIDENCEFLOW_API_KEY") or os.getenv("API_KEY") or "").strip()
+
+
+def _render_result(result: Dict[str, Any]) -> None:
+    badge = format_verification_badge(result)
+    if badge["tone"] == "success":
+        st.success(f"**{badge['label']}** — {badge['detail']}")
+    elif badge["tone"] == "warning":
+        st.warning(f"**{badge['label']}** — {badge['detail']}")
+    else:
+        st.error(f"**{badge['label']}** — {badge['detail']}")
+
+    col1, col2, col3, col4 = st.columns(4)
+    col1.metric("Latency", format_latency_display(result.get("latency_ms")))
+    col2.metric(
+        "Estimated Cost",
+        format_cost_display(
+            result.get("estimated_cost_usd"),
+            cache_hit=bool(result.get("cache_hit", False)),
+        ),
+    )
+    target_ver = result.get("target_version") or "Auto"
+    if result.get("prior_version"):
+        target_ver = f"{result['prior_version']} vs {target_ver}"
+    col3.metric("PG Version", str(target_ver))
+    cache_label = f"HIT ({result.get('cached_layer') or 'L1'})" if result.get("cache_hit") else "MISS"
+    col4.metric("Cache", cache_label)
+
+    st.subheader("Answer")
+    st.markdown(result.get("answer") or "_No answer returned._")
+
+    citations = result.get("citations") or []
+    st.subheader(f"Cited Sources ({len(citations)})")
+    if not citations:
+        st.caption("No verified citations returned (request abstained or guardrailed).")
+    else:
+        for idx, cit in enumerate(citations, start=1):
+            verified_tag = "Verified" if cit.get("is_verified") else "Unverified"
+            title = f"[{idx}] {cit.get('chunk_id', 'unknown')} — {cit.get('doc_name', '')} ({verified_tag})"
+            with st.expander(title, expanded=(idx == 1)):
+                if cit.get("section"):
+                    st.caption(f"Section: {cit['section']}")
+                if cit.get("quote"):
+                    st.code(cit["quote"], language="text")
+                if cit.get("chunk_hash"):
+                    st.caption(f"SHA-256: `{cit['chunk_hash']}`")
+
+    st.caption(
+        f"Thread: `{result.get('thread_id', '')}`"
+        + (f" | Turn: `{result['turn_id']}`" if result.get("turn_id") else "")
+        + " | On Gemini free tier, estimated cost is a paid-rate reference estimate ($0 on cache hits)."
+    )
+
+
+def main() -> None:
+    st.set_page_config(
+        page_title="EvidenceFlow AI — PostgreSQL Versioned RAG Demo",
+        page_icon=":shield:",
+        layout="wide",
+    )
+
+    st.title("EvidenceFlow AI — Inspectable PostgreSQL RAG")
+    st.caption(
+        "Calls the local FastAPI `/v1/query` endpoint with hybrid Qdrant retrieval, cross-encoder reranking, "
+        "L1/L1.5 citation & value verification, and fail-closed guardrails."
+    )
+
+    if "question_input" not in st.session_state:
+        st.session_state["question_input"] = EXAMPLE_QUESTIONS[0]["query"] or ""
+    if "version_choice" not in st.session_state:
+        st.session_state["version_choice"] = "16"
+    if "last_result" not in st.session_state:
+        st.session_state["last_result"] = None
+    if "last_error" not in st.session_state:
+        st.session_state["last_error"] = None
+
+    with st.sidebar:
+        st.header("API Connection")
+        api_url = st.text_input(
+            "FastAPI Base URL",
+            value=os.getenv("EVIDENCEFLOW_API_URL", DEFAULT_API_URL),
+        )
+        api_key = st.text_input(
+            "X-API-Key",
+            value=_initial_api_key(),
+            type="password",
+            help="Loaded automatically from API_KEY / EVIDENCEFLOW_API_KEY if set in .env.",
+        )
+        if st.button("Check /health"):
+            try:
+                health = ui_client.fetch_health(api_url)
+                if health.get("status") == "ok":
+                    st.success(f"API healthy: {health.get('checks', {})}")
+                else:
+                    st.warning(f"API degraded: {health}")
+            except ApiClientError as exc:
+                st.error(str(exc))
+
+        st.divider()
+        st.header("Query Options")
+        st.selectbox(
+            "Target PostgreSQL Version",
+            options=VERSION_OPTIONS,
+            key="version_choice",
+        )
+        enable_cache = st.checkbox("Enable Redis Scoped Cache", value=True)
+        enable_memory = st.checkbox("Enable Neo4j Conversational Memory", value=False)
+        thread_id = st.text_input("Thread ID (optional)", value="streamlit-demo")
+
+    st.markdown("**Try an example question** (includes a version-mixup and an unsafe prompt-injection probe):")
+    btn_cols = st.columns(3)
+    for idx, ex in enumerate(EXAMPLE_QUESTIONS):
+        col = btn_cols[idx % 3]
+        if col.button(ex["label"] or f"Example {idx + 1}", key=f"ex_{idx}", use_container_width=True):
+            st.session_state["question_input"] = ex["query"] or ""
+            st.session_state["version_choice"] = ex["version"] if ex["version"] in {"14", "15", "16"} else "Auto-detect"
+
+    with st.form("query_form", clear_on_submit=False):
+        query_text = st.text_area(
+            "Question",
+            key="question_input",
+            height=90,
+            placeholder="Ask a versioned PostgreSQL 14/15/16 configuration question...",
+        )
+        submitted = st.form_submit_button("Run Query", type="primary")
+
+    if submitted:
+        selected_version: Optional[str] = (
+            None if st.session_state["version_choice"] == "Auto-detect" else st.session_state["version_choice"]
+        )
+        with st.spinner("Querying /v1/query..."):
+            try:
+                response = ui_client.query_api(
+                    api_url=api_url,
+                    api_key=api_key,
+                    query=query_text,
+                    version=selected_version,
+                    thread_id=thread_id,
+                    enable_cache=enable_cache,
+                    enable_memory=enable_memory,
+                )
+                st.session_state["last_result"] = response
+                st.session_state["last_error"] = None
+            except (ApiClientError, ValueError) as exc:
+                st.session_state["last_error"] = str(exc)
+
+    if st.session_state.get("last_error"):
+        st.error(st.session_state["last_error"])
+
+    if st.session_state.get("last_result"):
+        st.divider()
+        _render_result(st.session_state["last_result"])
+
+
+if __name__ == "__main__":
+    main()
