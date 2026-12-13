@@ -175,7 +175,25 @@ jobs:
           if-no-files-found: error
 
       - name: Run Full Test Suite
-        run: uv run --frozen pytest tests -v --tb=short
+        shell: bash
+        run: |
+          set +e
+          uv run --frozen pytest tests -v --tb=short --junitxml="${{ runner.temp }}/junit.xml"
+          rc=$?
+          set -e
+          if [ "$rc" -ne 0 ] && [ -f "${{ runner.temp }}/junit.xml" ]; then
+            python3 -c "
+          import xml.etree.ElementTree as ET
+          root = ET.parse('${{ runner.temp }}/junit.xml').getroot()
+          for tc in root.iter('testcase'):
+              for tag in ('failure', 'error'):
+                  el = tc.find(tag)
+                  if el is not None:
+                      msg = (el.attrib.get('message', '') + ' | ' + (el.text or ''))[:400].replace('\n', ' ')
+                      print(f'::error title=pytest {tag}::{tc.attrib.get(\"classname\")}.{tc.attrib.get(\"name\")}: {msg}')
+          "
+          fi
+          exit "$rc"
 
       - name: Execute CI Metric Regression Gate
         run: uv run --frozen python -m evidenceflow.eval.ci_gate
