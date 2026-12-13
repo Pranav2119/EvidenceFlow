@@ -114,6 +114,10 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen
 
+      - name: Configure Redis eviction policies for CI
+        run: >-
+          uv run --frozen python -c "import redis; r=redis.Redis(host='127.0.0.1', port=6379); r.config_set('maxmemory', '268435456'); r.config_set('maxmemory-policy', 'allkeys-lru'); rs=redis.Redis(host='127.0.0.1', port=6380); rs.config_set('maxmemory-policy', 'noeviction'); print('cache:', r.config_get('maxmemory-policy'), 'sec:', rs.config_get('maxmemory-policy'))"
+
       - name: Run PostgreSQL migrations
         run: uv run --frozen python -m evidenceflow.storage.migrate_postgres
 
@@ -171,7 +175,7 @@ jobs:
           if-no-files-found: error
 
       - name: Run Full Test Suite
-        run: uv run --frozen pytest tests -v
+        run: uv run --frozen pytest tests -v --tb=short
 
       - name: Execute CI Metric Regression Gate
         run: uv run --frozen python -m evidenceflow.eval.ci_gate
