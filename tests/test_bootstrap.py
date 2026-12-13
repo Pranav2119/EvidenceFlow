@@ -39,6 +39,7 @@ def test_bootstrap_idempotent_skips_qdrant_when_nonempty(monkeypatch, tmp_path):
         qdrant_state["exists"] = True
         qdrant_state["points"] = 2
 
+    monkeypatch.setattr(bootstrap, "index_from_precomputed", lambda **_kw: None)
     monkeypatch.setattr(bootstrap, "index_chunks", fake_index_chunks)
 
     # First run: Qdrant is empty -> indexes corpus once
@@ -83,3 +84,49 @@ def test_bootstrap_idempotent_against_live_databases():
     assert len(result["postgres_migrations"]) >= 6
     assert result["qdrant_indexed"] is False
     assert result["qdrant_points"] > 0
+
+
+def test_bootstrap_uses_precomputed_vectors_and_falls_back_on_mismatch(monkeypatch, tmp_path):
+    """Uses verified pre-computed embeddings without live embedding, and falls back when missing/mismatched."""
+    import json
+    import numpy as np
+    from evidenceflow.ingestion import index_qdrant
+
+    fake_chunks = tmp_path / "chunks.jsonl"
+    records = [
+        {"id": "pg16-c1", "version": "16", "doc_name": "runtime.html", "content": "shared_buffers 128MB", "sha256": "h1"},
+        {"id": "pg16-c2", "version": "16", "doc_name": "runtime.html", "content": "work_mem 4MB", "sha256": "h2"},
+    ]
+    fake_chunks.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+    vectors_path = tmp_path / "chunks_fastembed_vectors.npz"
+
+    monkeypatch.setattr(index_qdrant, "get_embeddings", lambda texts: [[0.1] * 384 for _ in texts])
+    index_qdrant.export_precomputed_embeddings(input_file=fake_chunks, output_file=vectors_path)
+    assert vectors_path.exists()
+
+    # Mismatched sha256 (tampered chunks.jsonl) must return None so caller falls back
+    tampered = tmp_path / "chunks_tampered.jsonl"
+    tampered.write_text(json.dumps({**records[0], "content": "changed"}) + "\n" + json.dumps(records[1]) + "\n", encoding="utf-8")
+    assert index_qdrant.index_from_precomputed(input_file=tampered, vectors_file=vectors_path) is None
+
+    # Missing file must return None
+    assert index_qdrant.index_from_precomputed(input_file=fake_chunks, vectors_file=tmp_path / "missing.npz") is None
+
+    # Matching file uploads via init_collection + client.upsert without calling get_embeddings
+    upserted = []
+
+    class FakeClient:
+        def upsert(self, collection_name, points):
+            upserted.extend(points)
+
+        def get_collection(self, _name):
+            return SimpleNamespace(points_count=len(upserted))
+
+    monkeypatch.setattr(index_qdrant, "init_collection", lambda recreate=False: "evidenceflow_passages_fastembed")
+    monkeypatch.setattr(index_qdrant, "get_qdrant_client", lambda: FakeClient())
+    monkeypatch.setattr(index_qdrant, "get_embeddings", lambda _t: (_ for _ in ()).throw(AssertionError("Should not live-embed!")))
+
+    count = index_qdrant.index_from_precomputed(input_file=fake_chunks, vectors_file=vectors_path, batch_size=1)
+    assert count == 2
+    assert len(upserted) == 2
+    assert upserted[0].payload["chunk_id"] == "pg16-c1"

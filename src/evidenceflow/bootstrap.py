@@ -18,7 +18,7 @@ import time
 from typing import Any, Callable, Dict, Optional, TypeVar
 
 from evidenceflow.config import get_settings
-from evidenceflow.ingestion.index_qdrant import index_chunks
+from evidenceflow.ingestion.index_qdrant import index_chunks, index_from_precomputed
 from evidenceflow.memory.init_neo4j import init_neo4j_schema
 from evidenceflow.storage import get_qdrant_client
 from evidenceflow.storage.migrate_postgres import ensure_database_exists, run_migrations
@@ -95,6 +95,7 @@ def bootstrap_dependencies(
     *,
     migrations_dir: Optional[Path] = None,
     chunks_file: Optional[Path] = None,
+    vectors_file: Optional[Path] = None,
     retries: int = 15,
     retry_delay_seconds: float = 2.0,
 ) -> Dict[str, Any]:
@@ -105,6 +106,7 @@ def bootstrap_dependencies(
     settings = get_settings()
     resolved_migrations = _resolve_repo_path("migrations", migrations_dir)
     resolved_chunks = _resolve_repo_path("data/processed/chunks.jsonl", chunks_file)
+    resolved_vectors = _resolve_repo_path("data/processed/chunks_fastembed_vectors.npz", vectors_file)
 
     # 1. PostgreSQL database + sequential migrations + LangGraph checkpointer setup
     def _setup_postgres() -> list[str]:
@@ -150,7 +152,14 @@ def bootstrap_dependencies(
             expected_chunks,
             resolved_chunks,
         )
-        index_chunks(input_file=resolved_chunks, batch_size=32, recreate=False)
+        uploaded_fast = index_from_precomputed(
+            input_file=resolved_chunks,
+            vectors_file=resolved_vectors,
+            batch_size=256,
+            recreate=False,
+        )
+        if uploaded_fast is None:
+            index_chunks(input_file=resolved_chunks, batch_size=32, recreate=False)
         _, after_points = _qdrant_needs_indexing(
             client, settings.QDRANT_COLLECTION, expected_count=expected_chunks
         )

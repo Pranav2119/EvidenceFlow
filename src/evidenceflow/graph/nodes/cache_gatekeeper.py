@@ -183,6 +183,7 @@ def cache_gatekeeper_node(state: EvidenceFlowState) -> Dict[str, Any]:
     }
 
     return {
+        "target_version": target_ver,
         "draft_answer": lookup_result.answer,
         "citations": restored_citations,
         "l1_passed": True,

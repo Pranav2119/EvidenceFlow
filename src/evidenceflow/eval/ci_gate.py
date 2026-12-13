@@ -167,7 +167,7 @@ def evaluate_cache_false_hit_rate() -> float:
     Returns the false-hit rate (must be 0.0).
     """
     from evidenceflow.cache.models import CachedCitation
-    cache_mgr = ScopedCacheManager()
+    cache_mgr = ScopedCacheManager(use_redis=False)
     false_hits = 0
     total_probes = 4
 

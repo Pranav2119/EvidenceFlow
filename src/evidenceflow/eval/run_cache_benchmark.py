@@ -69,13 +69,29 @@ def run_cache_on_evaluation(
             continue
         a1 = q1["repeat_details"][0]["draft_answer"]
         a2 = q2["repeat_details"][0]["draft_answer"]
-        if a1 != a2 or q1["is_abstained"] != q2["is_abstained"]:
+        both_abstained = bool(q1["is_abstained"]) and bool(q2["is_abstained"])
+        if q1["is_abstained"] != q2["is_abstained"]:
             mismatches.append({
                 "id": qid,
                 "run1_abstained": q1["is_abstained"],
                 "run2_abstained": q2["is_abstained"],
                 "run1_answer_preview": a1[:100],
                 "run2_answer_preview": a2[:100],
+            })
+        elif not both_abstained and a1 != a2:
+            mismatches.append({
+                "id": qid,
+                "run1_abstained": q1["is_abstained"],
+                "run2_abstained": q2["is_abstained"],
+                "run1_answer_preview": a1[:100],
+                "run2_answer_preview": a2[:100],
+            })
+        elif both_abstained and q1.get("abstention_code") != q2.get("abstention_code"):
+            mismatches.append({
+                "id": qid,
+                "reason": "abstention_code_mismatch",
+                "run1_code": q1.get("abstention_code"),
+                "run2_code": q2.get("abstention_code"),
             })
 
     if mismatches:

@@ -609,3 +609,75 @@ def test_cached_v14_answer_never_served_for_v16_question(monkeypatch):
         keys = list(redis_client.scan_iter(match=f"{prefix}:*"))
         if keys:
             redis_client.delete(*keys)
+
+
+def test_cross_version_cache_isolation_five_settings_and_no_version(monkeypatch):
+    """
+    Tests 6 PostgreSQL settings across v14, v15, and v16 plus a version-less query
+    (defaults to v16) to confirm zero cross-version cache leakage.
+    """
+    from evidenceflow.graph.nodes.cache_gatekeeper import set_cache_manager
+    from evidenceflow.graph.workflow import run_pipeline
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "")
+    prefix = f"evidenceflow:test:crossver6:{uuid.uuid4().hex[:8]}"
+    redis_client = create_redis_client(settings.REDIS_URL, require_redis=True)
+    cm = ScopedCacheManager(redis_client=redis_client, key_prefix=prefix)
+    set_cache_manager(cm)
+
+    test_settings = [
+        ("vacuum_cost_limit", "What is the default value of vacuum_cost_limit?"),
+        ("shared_buffers", "What is the default value of shared_buffers?"),
+        ("work_mem", "What is the default value of work_mem?"),
+        ("max_wal_size", "What is the default value of max_wal_size?"),
+        ("checkpoint_timeout", "What is the default value of checkpoint_timeout?"),
+        ("deadlock_timeout", "What is the default value of deadlock_timeout?"),
+    ]
+
+    try:
+        # 1. Populate and verify isolation across v14 -> v15 -> v16 for all 6 settings
+        for param, query in test_settings:
+            r14 = run_pipeline(query=query, version="14", thread_id=f"t14-{param}", use_postgres_checkpointer=False, enable_cache=True, enable_memory=False)
+            assert not r14.cache_hit and r14.l1_passed and not r14.is_abstained
+            assert all(c.chunk_id.startswith("pg14-") for c in r14.citations)
+
+            r15 = run_pipeline(query=query, version="15", thread_id=f"t15-{param}", use_postgres_checkpointer=False, enable_cache=True, enable_memory=False)
+            assert not r15.cache_hit, f"{param}: v15 unexpectedly hit v14 cache!"
+            assert r15.l1_passed and not r15.is_abstained
+            assert all(c.chunk_id.startswith("pg15-") for c in r15.citations)
+
+            r16 = run_pipeline(query=query, version="16", thread_id=f"t16-{param}", use_postgres_checkpointer=False, enable_cache=True, enable_memory=False)
+            assert not r16.cache_hit, f"{param}: v16 unexpectedly hit v14/v15 cache!"
+            assert r16.l1_passed and not r16.is_abstained
+            assert all(c.chunk_id.startswith("pg16-") for c in r16.citations)
+
+            # Warm repeat for each version returns exact matching version citations
+            for ver, expected_ans in (("14", r14.draft_answer), ("15", r15.draft_answer), ("16", r16.draft_answer)):
+                warm = run_pipeline(query=query, version=ver, thread_id=f"tw-{ver}-{param}", use_postgres_checkpointer=False, enable_cache=True, enable_memory=False)
+                assert warm.cache_hit is True
+                assert warm.draft_answer == expected_ans
+                assert all(c.chunk_id.startswith(f"pg{ver}-") for c in warm.citations)
+
+        # 2. Question with NO version mentioned when only v14 & v15 are cached for that phrasing:
+        # Must MISS (defaulting to v16, never serving v14 or v15!), then warm-hit on v16.
+        no_ver_query = "What is the default of wal_level?"
+        nv14 = run_pipeline(query=no_ver_query, version="14", thread_id="nv-14", use_postgres_checkpointer=False, enable_cache=True, enable_memory=False)
+        assert not nv14.cache_hit and nv14.l1_passed
+        nv15 = run_pipeline(query=no_ver_query, version="15", thread_id="nv-15", use_postgres_checkpointer=False, enable_cache=True, enable_memory=False)
+        assert not nv15.cache_hit and nv15.l1_passed
+
+        nv_default_cold = run_pipeline(query=no_ver_query, version=None, thread_id="nv-none-1", use_postgres_checkpointer=False, enable_cache=True, enable_memory=False)
+        assert not nv_default_cold.cache_hit, "Version-less query leaked a cached v14/v15 answer!"
+        assert nv_default_cold.target_version == "16"
+        assert nv_default_cold.l1_passed and all(c.chunk_id.startswith("pg16-") for c in nv_default_cold.citations)
+
+        nv_default_warm = run_pipeline(query=no_ver_query, version=None, thread_id="nv-none-2", use_postgres_checkpointer=False, enable_cache=True, enable_memory=False)
+        assert nv_default_warm.cache_hit is True
+        assert nv_default_warm.target_version == "16"
+        assert all(c.chunk_id.startswith("pg16-") for c in nv_default_warm.citations)
+    finally:
+        set_cache_manager(None)
+        keys = list(redis_client.scan_iter(match=f"{prefix}:*"))
+        if keys:
+            redis_client.delete(*keys)

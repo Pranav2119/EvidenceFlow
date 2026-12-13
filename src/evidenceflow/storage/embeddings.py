@@ -16,7 +16,8 @@ def _get_fastembed_model():
     if _fastembed_model is None:
         from fastembed import TextEmbedding
 
-        threads = int(os.getenv("FASTEMBED_THREADS", "2"))
+        raw_threads = (os.getenv("FASTEMBED_THREADS") or "").strip()
+        threads = int(raw_threads) if raw_threads and int(raw_threads) > 0 else None
         _fastembed_model = TextEmbedding(model_name="BAAI/bge-small-en-v1.5", threads=threads)
     return _fastembed_model
 

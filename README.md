@@ -79,6 +79,42 @@ User Query
 
 ---
 
+## Run with Docker
+
+You can run the full stack (PostgreSQL, Qdrant, Neo4j, Redis cache, isolated Security Redis, and the FastAPI app) with a single Docker Compose command. All services bind to `127.0.0.1` only.
+
+### 1. Create `.env` and fill in your credentials
+```powershell
+Copy-Item .env.example .env
+```
+Open `.env` and replace all passwords and keys (`POSTGRES_PASSWORD`, `POSTGRES_APP_PASSWORD`, `QDRANT_API_KEY`, `NEO4J_PASSWORD`, `REDIS_PASSWORD`, `REDIS_SECURITY_PASSWORD`, `API_KEY`, and optionally `GEMINI_API_KEY`).  
+`docker compose up` will fail immediately with a clear error if `.env` or any required secret is missing.
+
+### 2. Start the stack
+```powershell
+docker compose up -d --wait
+```
+On first boot against clean volumes, the `app` container automatically runs PostgreSQL migrations, sets up the Neo4j schema, and loads the pre-computed Qdrant vectors (falling back to live FastEmbed indexing only if the bundle is missing or mismatched). Subsequent restarts skip Qdrant indexing.
+
+### 3. Check `/health`
+```bash
+curl -s http://127.0.0.1:8000/health
+```
+Expected response (`200 OK`):
+```json
+{"status":"ok","checks":{"postgres":"ok","qdrant":"ok","neo4j":"ok","redis":"ok","redis_security":"ok"}}
+```
+
+### 4. Query `/v1/query`
+```bash
+curl -s -X POST http://127.0.0.1:8000/v1/query \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: <your-API_KEY>" \
+  -d '{"query":"What is the default value of shared_buffers in PostgreSQL 16?","version":"16"}'
+```
+
+---
+
 ## Infrastructure & Setup Guide
 
 ### 1. Prerequisites

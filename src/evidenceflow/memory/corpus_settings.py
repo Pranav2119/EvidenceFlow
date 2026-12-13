@@ -8,9 +8,9 @@ import logging
 import re
 import time
 from typing import Optional, Set
-from qdrant_client import QdrantClient
 
 from evidenceflow.config import get_settings
+from evidenceflow.storage import get_qdrant_client
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +52,7 @@ def load_corpus_settings(force_refresh: bool = False) -> Set[str]:
     discovered: Set[str] = set()
 
     try:
-        client = QdrantClient(host=s.QDRANT_HOST, port=s.QDRANT_PORT, timeout=10.0)
+        client = get_qdrant_client()
         offset = None
 
         while True:

@@ -37,7 +37,7 @@ COPY --from=builder --chown=evidenceflow:evidenceflow /app/.venv /app/.venv
 COPY --from=builder --chown=evidenceflow:evidenceflow /app/.cache/fastembed /app/.cache/fastembed
 COPY --chown=evidenceflow:evidenceflow src ./src
 COPY --chown=evidenceflow:evidenceflow migrations ./migrations
-COPY --chown=evidenceflow:evidenceflow data/processed/chunks.jsonl ./data/processed/chunks.jsonl
+COPY --chown=evidenceflow:evidenceflow data/processed/ ./data/processed/
 
 USER evidenceflow
 
