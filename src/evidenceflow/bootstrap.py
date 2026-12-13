@@ -1,0 +1,206 @@
+"""
+bootstrap.py: Idempotent startup bootstrapper for EvidenceFlow AI.
+
+Executes automatically on container start before launching the API server:
+1. Ensures PostgreSQL target database exists and runs sequential SQL + LangGraph migrations.
+2. Initializes idempotent Neo4j schema constraints, indexes, and Version nodes.
+3. Indexes data/processed/chunks.jsonl into Qdrant ONLY when the collection is missing or empty.
+4. Optionally launches the FastAPI Uvicorn server (replaced via os.execvp).
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+from pathlib import Path
+import time
+from typing import Any, Callable, Dict, Optional, TypeVar
+
+from evidenceflow.config import get_settings
+from evidenceflow.ingestion.index_qdrant import index_chunks
+from evidenceflow.memory.init_neo4j import init_neo4j_schema
+from evidenceflow.storage import get_qdrant_client
+from evidenceflow.storage.migrate_postgres import ensure_database_exists, run_migrations
+
+logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
+
+
+def _with_retry(
+    step_name: str,
+    fn: Callable[[], T],
+    *,
+    retries: int = 15,
+    delay_seconds: float = 2.0,
+) -> T:
+    """Retries transient startup connections while dependent services warm up."""
+    last_exc: Optional[Exception] = None
+    for attempt in range(1, max(1, retries) + 1):
+        try:
+            return fn()
+        except Exception as exc:
+            last_exc = exc
+            if attempt >= retries:
+                break
+            logger.warning(
+                "Bootstrap step '%s' failed (attempt %d/%d): %s; retrying in %.1fs...",
+                step_name,
+                attempt,
+                retries,
+                exc,
+                delay_seconds,
+            )
+            time.sleep(delay_seconds)
+    assert last_exc is not None
+    raise last_exc
+
+
+def _resolve_repo_path(relative_path: str, explicit_path: Optional[Path] = None) -> Path:
+    """Resolves migrations/data paths reliably across local dev editable installs and container WORKDIR."""
+    if explicit_path is not None:
+        return explicit_path
+    cwd_candidate = Path.cwd() / relative_path
+    if cwd_candidate.exists():
+        return cwd_candidate
+    pkg_candidate = Path(__file__).resolve().parents[2] / relative_path
+    if pkg_candidate.exists():
+        return pkg_candidate
+    app_candidate = Path("/app") / relative_path
+    if app_candidate.exists():
+        return app_candidate
+    return cwd_candidate
+
+
+def _count_chunks_in_file(chunks_path: Path) -> int:
+    """Counts non-empty chunk records in chunks.jsonl so partial interrupted indexing is detected."""
+    if not chunks_path.exists():
+        return 0
+    with chunks_path.open("r", encoding="utf-8") as fh:
+        return sum(1 for line in fh if line.strip())
+
+
+def _qdrant_needs_indexing(client: Any, collection_name: str, expected_count: int = 1) -> tuple[bool, int]:
+    """Returns (needs_indexing, existing_points_count) for the configured Qdrant collection."""
+    if not client.collection_exists(collection_name):
+        return True, 0
+    info = client.get_collection(collection_name)
+    points_count = int(getattr(info, "points_count", 0) or 0)
+    target = max(1, expected_count)
+    return points_count < target, points_count
+
+
+def bootstrap_dependencies(
+    *,
+    migrations_dir: Optional[Path] = None,
+    chunks_file: Optional[Path] = None,
+    retries: int = 15,
+    retry_delay_seconds: float = 2.0,
+) -> Dict[str, Any]:
+    """
+    Idempotently initializes Postgres, Neo4j, and Qdrant before serving API traffic.
+    Safe to run multiple times across container restarts without duplicate data or errors.
+    """
+    settings = get_settings()
+    resolved_migrations = _resolve_repo_path("migrations", migrations_dir)
+    resolved_chunks = _resolve_repo_path("data/processed/chunks.jsonl", chunks_file)
+
+    # 1. PostgreSQL database + sequential migrations + LangGraph checkpointer setup
+    def _setup_postgres() -> list[str]:
+        ensure_database_exists(settings.POSTGRES_DB)
+        return run_migrations(migrations_dir=resolved_migrations, dbname=settings.POSTGRES_DB)
+
+    applied_migrations = _with_retry(
+        "postgres_migrations",
+        _setup_postgres,
+        retries=retries,
+        delay_seconds=retry_delay_seconds,
+    )
+
+    # 2. Neo4j constraints, indexes, and base Version nodes
+    _with_retry(
+        "neo4j_schema",
+        init_neo4j_schema,
+        retries=retries,
+        delay_seconds=retry_delay_seconds,
+    )
+
+    # 3. Qdrant corpus indexing (ONLY if collection is missing, empty, or partially indexed)
+    expected_chunks = _count_chunks_in_file(resolved_chunks)
+
+    def _ensure_qdrant_indexed() -> tuple[bool, int]:
+        client = get_qdrant_client()
+        needs_index, existing_points = _qdrant_needs_indexing(
+            client, settings.QDRANT_COLLECTION, expected_count=expected_chunks
+        )
+        if not needs_index:
+            logger.info(
+                "Qdrant collection '%s' already has %d points (expected %d); skipping indexing.",
+                settings.QDRANT_COLLECTION,
+                existing_points,
+                expected_chunks,
+            )
+            return False, existing_points
+
+        logger.info(
+            "Qdrant collection '%s' has %d/%d points; indexing corpus from %s...",
+            settings.QDRANT_COLLECTION,
+            existing_points,
+            expected_chunks,
+            resolved_chunks,
+        )
+        index_chunks(input_file=resolved_chunks, batch_size=32, recreate=False)
+        _, after_points = _qdrant_needs_indexing(
+            client, settings.QDRANT_COLLECTION, expected_count=expected_chunks
+        )
+        return True, after_points
+
+    qdrant_indexed, qdrant_points = _with_retry(
+        "qdrant_index",
+        _ensure_qdrant_indexed,
+        retries=retries,
+        delay_seconds=retry_delay_seconds,
+    )
+
+    summary = {
+        "postgres_migrations": applied_migrations,
+        "neo4j_initialized": True,
+        "qdrant_indexed": qdrant_indexed,
+        "qdrant_points": qdrant_points,
+    }
+    logger.info("Bootstrap completed cleanly: %s", summary)
+    return summary
+
+
+def main() -> None:
+    logging.basicConfig(
+        level=os.getenv("LOG_LEVEL", "INFO").upper(),
+        format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+    )
+    parser = argparse.ArgumentParser(description="Bootstrap EvidenceFlow dependencies and start API server.")
+    parser.add_argument("--bootstrap-only", action="store_true", help="Run migrations/schema/indexing and exit")
+    parser.add_argument("--host", default=os.getenv("API_HOST", "0.0.0.0"), help="Uvicorn bind host")
+    parser.add_argument("--port", type=int, default=int(os.getenv("API_PORT", "8000")), help="Uvicorn bind port")
+    args = parser.parse_args()
+
+    bootstrap_dependencies()
+    if args.bootstrap_only:
+        return
+
+    logger.info("Starting Uvicorn on %s:%d...", args.host, args.port)
+    os.execvp(
+        "uvicorn",
+        [
+            "uvicorn",
+            "evidenceflow.api.app:app",
+            "--host",
+            str(args.host),
+            "--port",
+            str(args.port),
+        ],
+    )
+
+
+if __name__ == "__main__":
+    main()

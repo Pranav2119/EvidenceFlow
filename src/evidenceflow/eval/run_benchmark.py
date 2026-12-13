@@ -88,9 +88,11 @@ def run_benchmark(
     delay_seconds: float = 1.5,
     verbose: bool = True,
     enable_memory: bool = False,
+    enable_cache: bool = False,
+    skip_warmup: bool = False,
 ) -> Dict[str, Any]:
     """
-    Executes the benchmark suite with cache disabled, including warm-up runs.
+    Executes the benchmark suite, optionally with Redis ScopedCacheManager enabled.
     """
     if repeats < 1:
         raise ValueError("repeats must be at least 1 to measure timed executions")
@@ -108,9 +110,9 @@ def run_benchmark(
                 thread_id=thread_id,
                 use_postgres_checkpointer=False,
                 enable_memory=enable_memory,
-                enable_cache=False,
+                enable_cache=enable_cache,
             )
-            if state.cache_hit:
+            if not enable_cache and state.cache_hit:
                 raise RuntimeError(f"Uncached benchmark received a cache hit for {thread_id}")
             return state
         finally:
@@ -139,8 +141,8 @@ def run_benchmark(
     print(f"Dataset SHA-256:  {dataset_metadata['dataset_sha256']} (sorted compact JSON)")
     print(f"Gemini Mode:      {'ON (Live LLM)' if gemini_enabled else 'OFF (Deterministic Fallback)'}")
     print(f"Memory Mode:      {'ON (Neo4j Conversational Memory)' if enable_memory else 'OFF (Direct Single-Turn)'}")
-    print("Cache Mode:       OFF (Uncached baseline)")
-    print(f"Latency Repeats:  {repeats} runs (warm-up discarded)")
+    print(f"Cache Mode:       {'ON (Redis ScopedCacheManager)' if enable_cache else 'OFF (Uncached baseline)'}")
+    print(f"Latency Repeats:  {repeats} runs ({'warm-up skipped' if skip_warmup else 'warm-up discarded'})")
     print(f"Query Pacing:     {delay_seconds}s delay")
     print(f"Score Threshold:  {settings.RETRIEVAL_SCORE_THRESHOLD}")
     print("=" * 76 + "\n")
@@ -184,15 +186,18 @@ def run_benchmark(
         if gemini_enabled and idx > 1 and (idx - 1) % 5 == 0:
             time.sleep(10.0)
 
-        # Warm-up run (with pacing delay)
-        if gemini_enabled and delay_seconds > 0:
-            time.sleep(delay_seconds)
+        # Warm-up run (with pacing delay) unless skipped
+        if not skip_warmup:
+            if gemini_enabled and delay_seconds > 0:
+                time.sleep(delay_seconds)
 
-        final_state = run_once(
-            query=query,
-            version=version,
-            thread_id=f"bench-{split}-{qid}-warmup",
-        )
+            final_state = run_once(
+                query=query,
+                version=version,
+                thread_id=f"bench-{split}-{qid}-warmup",
+            )
+        else:
+            final_state = None
 
         timed_latencies = []
         repeat_details = []
@@ -210,7 +215,7 @@ def run_benchmark(
             duration_ms = (t_end - t_start) * 1000.0
             timed_latencies.append(duration_ms)
 
-            rep_mode = "unknown"
+            rep_mode = "cache" if exec_state.cache_hit else "unknown"
             for entry in getattr(exec_state, "audit_trail", []):
                 if entry.get("node") == "answer_writer":
                     rep_mode = entry.get("synthesis_mode", "unknown")
@@ -225,6 +230,7 @@ def run_benchmark(
                 "synthesis_mode": rep_mode,
                 "target_version": exec_state.target_version,
                 "cache_hit": exec_state.cache_hit,
+                "cached_layer": exec_state.cached_layer,
                 "draft_answer": exec_state.draft_answer,
                 "l1_passed": exec_state.l1_passed,
                 "citations": [citation.model_dump(mode="json") for citation in exec_state.citations],
@@ -326,6 +332,8 @@ def run_benchmark(
             "repeat_details": repeat_details,
             "is_stable": is_stable,
             "used_fallback": used_fallback,
+            "cache_hit": bool(final_state.cache_hit),
+            "cached_layer": final_state.cached_layer,
             "latencies_ms": timed_latencies,
             "median_latency_ms": median_lat,
             "recall_at_5": q_recall,
@@ -370,6 +378,18 @@ def run_benchmark(
     l1_count = sum(1 for v in l1_self_checks if v)
     l1_pct = (l1_count / len(l1_self_checks)) * 100.0 if l1_self_checks else 0.0
 
+    cache_hit_latencies = [
+        rep["latency_ms"]
+        for q in question_results
+        for rep in q.get("repeat_details", [])
+        if rep.get("cache_hit")
+    ]
+    cache_hits_count = len(cache_hit_latencies)
+    total_timed_repeats = sum(len(q.get("repeat_details", [])) for q in question_results)
+    cache_hit_rate_pct = (cache_hits_count / total_timed_repeats) * 100.0 if total_timed_repeats else 0.0
+    cache_hit_p50 = calculate_percentiles(cache_hit_latencies, [50])[50] if cache_hit_latencies else 0.0
+    cache_hit_p95 = calculate_percentiles(cache_hit_latencies, [95])[95] if cache_hit_latencies else 0.0
+
     lat_percentiles = calculate_percentiles(measured_latencies_all, [50, 95])
 
     summary = {
@@ -382,7 +402,7 @@ def run_benchmark(
         "vector_score_threshold": settings.RETRIEVAL_SCORE_THRESHOLD,
         "gemini_mode": "ON" if gemini_enabled else "OFF (Deterministic Fallback)",
         "memory_mode": "ON (Neo4j)" if enable_memory else "OFF",
-        "cache_mode": "OFF",
+        "cache_mode": "ON (Redis)" if enable_cache else "OFF",
         "checkpointer_mode": "OFF",
         "platform": f"{platform.system()} {platform.release()} ({platform.machine()})",
         "repeats": repeats,
@@ -426,6 +446,10 @@ def run_benchmark(
             "answered_count": len(answered_latencies),
             "answered_latency_median_ms": round(answered_p50, 1),
             "answered_latency_p95_ms": round(answered_p95, 1),
+            "cache_hits_count": cache_hits_count,
+            "cache_hit_rate_pct": round(cache_hit_rate_pct, 2),
+            "cache_hit_latency_median_ms": round(cache_hit_p50, 1),
+            "cache_hit_latency_p95_ms": round(cache_hit_p95, 1),
             "flipped_questions_count": len(questions_flipped),
             "flipped_questions": questions_flipped,
             "fallback_questions_count": len(fallback_questions),
@@ -465,6 +489,8 @@ def main():
     parser.add_argument("--delay", type=float, default=1.5, help="Query pacing delay in seconds")
     parser.add_argument("--no-gemini", action="store_true", help="Force offline mode with Gemini disabled")
     parser.add_argument("--enable-memory", action="store_true", help="Enable Neo4j conversational memory")
+    parser.add_argument("--enable-cache", action="store_true", help="Enable Redis ScopedCacheManager during benchmark")
+    parser.add_argument("--skip-warmup", action="store_true", help="Skip unrecorded warm-up calls before timed repeats")
     parser.add_argument("--output", type=str, default=None, help="Output JSON results path")
     args = parser.parse_args()
 
@@ -476,6 +502,8 @@ def main():
         delay_seconds=args.delay,
         verbose=True,
         enable_memory=args.enable_memory,
+        enable_cache=args.enable_cache,
+        skip_warmup=args.skip_warmup,
     )
 
     if args.output:

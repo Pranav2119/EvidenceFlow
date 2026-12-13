@@ -20,6 +20,7 @@ from evidenceflow.cache.validator import (
     evict_stale_cache_entry,
     validate_cache_hit,
 )
+from evidenceflow.graph.nodes.planner import extract_versions
 from evidenceflow.state import Citation, EvidenceFlowState
 
 logger = logging.getLogger(__name__)
@@ -76,7 +77,7 @@ def cache_gatekeeper_node(state: EvidenceFlowState) -> Dict[str, Any]:
     cm = get_cache_manager()
     db = get_corpus_database()
 
-    target_ver = state.target_version or "16"
+    target_ver, _prior_ver = extract_versions(state.query, state.target_version)
     query = state.query
     existing_audit = list(getattr(state, "audit_trail", []) or [])
 

@@ -87,7 +87,8 @@ class RedisRateLimiter:
         if redis_client is not None:
             self._redis = redis_client
         elif getattr(settings, "REDIS_ENABLED", True):
-            self._redis = create_redis_client(getattr(settings, "REDIS_URL", None), require_redis=False)
+            sec_url = getattr(settings, "REDIS_SECURITY_URL", None) or getattr(settings, "REDIS_URL", None)
+            self._redis = create_redis_client(sec_url, require_redis=False)
         else:
             self._redis = None
 
