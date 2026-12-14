@@ -2,7 +2,7 @@
 
 This guide walks through deploying the full EvidenceFlow stack on an **Oracle Cloud Always Free Ampere ARM64 VM** (`VM.Standard.A1.Flex`, 2 OCPU, 12 GB RAM) with **Caddy automatic HTTPS** and **Streamlit** as the only public service.
 
-> **Security model:** Only TCP ports **22** (SSH) and **443** (HTTPS via Caddy) are opened to the internet. Caddy proxies **only** to `streamlit:8501`. FastAPI (`:8000`), `/metrics`, PostgreSQL, Qdrant, Neo4j, and Redis bind strictly to `127.0.0.1` or the internal Docker network (`evidenceflow-net`) and are never reachable from the internet.
+> **Security model:** Only TCP ports **22** (SSH), **80** (HTTP redirect to HTTPS / ACME challenge), and **443** (HTTPS via Caddy) are opened to the internet. Caddy proxies **only** to `streamlit:8501`. FastAPI (`:8000`), `/metrics`, PostgreSQL, Qdrant, Neo4j, and Redis bind strictly to `127.0.0.1` or the internal Docker network (`evidenceflow-net`) and are never reachable from the internet.
 
 ---
 
@@ -16,27 +16,47 @@ This guide walks through deploying the full EvidenceFlow stack on an **Oracle Cl
 
 ---
 
-## 2. Open Only Ports 22 and 443
+## 2. Open Ports 22, 80, and 443
 
 ### A. Oracle VCN Security List
 1. Go to your instance's **Virtual Cloud Network -> Subnet -> Security List -> Ingress Rules**.
-2. Keep **only** these two public TCP ingress rules:
-   - Source `0.0.0.0/0` (or your IP for SSH), Destination Port `22` (TCP) — SSH
-   - Source `0.0.0.0/0`, Destination Port `443` (TCP + UDP optional for HTTP/3) — HTTPS (Caddy)
-3. Do **not** open ports `80`, `5432`, `6333`, `6379`, `6380`, `7474`, `7687`, `8000`, or `8501`.
-   *(Caddy uses the ACME **TLS-ALPN-01** challenge over port `443`, so port `80` does not need to be opened.)*
+2. Keep **only** these public ingress rules:
+   - Source `0.0.0.0/0` (or your IP), Destination Port `22` (TCP) — SSH
+   - Source `0.0.0.0/0`, Destination Port `80` (TCP) — HTTP (redirects to HTTPS + Let's Encrypt HTTP-01)
+   - Source `0.0.0.0/0`, Destination Port `443` (TCP and UDP optional for HTTP/3) — HTTPS (Caddy)
+3. Do **not** open ports `5432`, `6333`, `6379`, `6380`, `7474`, `7687`, `8000`, or `8501`.
 
-### B. Ubuntu Host Firewall (OCI Ubuntu images block 443 by default)
-SSH into the VM and allow only `22` and `443`:
+### B. Ubuntu Host `iptables` Rules (Required on OCI Ubuntu Images)
+Oracle Cloud's Ubuntu images ship with a default `iptables` `REJECT` rule in the `INPUT` chain that blocks ports `80` and `443` even after you open them in the VCN Security List. Insert `ACCEPT` rules **before** that `REJECT` rule (`-I INPUT 6` or check rule numbers with `sudo iptables -L INPUT --line-numbers`):
+
 ```bash
+sudo iptables -L INPUT --line-numbers
+sudo iptables -I INPUT 6 -m state --state NEW -p tcp --dport 80 -j ACCEPT
 sudo iptables -I INPUT 6 -m state --state NEW -p tcp --dport 443 -j ACCEPT
 sudo iptables -I INPUT 6 -m state --state NEW -p udp --dport 443 -j ACCEPT
 sudo netfilter-persistent save
 ```
 
+*(If rule 6 is not the `REJECT` rule on your image, adjust `6` so your `ACCEPT` rules sit immediately above the `REJECT all` line.)*
+
 ---
 
-## 3. Install Docker & Docker Compose
+## 3. Set Up a Free DuckDNS Subdomain (Automatic HTTPS)
+
+Caddy needs a domain name to issue a free Let's Encrypt TLS certificate automatically:
+
+1. Go to [https://www.duckdns.org](https://www.duckdns.org) and sign in.
+2. Create a subdomain (for example, `evidenceflow-demo`, giving `evidenceflow-demo.duckdns.org`).
+3. Set its **current ip** to your Oracle VM's public IPv4 address and click **update ip**.
+4. Verify DNS resolves from your laptop:
+   ```bash
+   nslookup evidenceflow-demo.duckdns.org
+   ```
+5. Put `DOMAIN=evidenceflow-demo.duckdns.org` into your server `.env` file in Step 6.
+
+---
+
+## 4. Install Docker & Docker Compose
 
 ```bash
 curl -fsSL https://get.docker.com | sudo sh
@@ -48,7 +68,7 @@ docker compose version
 
 ---
 
-## 4. Clone the Repository
+## 5. Clone the Repository
 
 ```bash
 git clone https://github.com/Pranav2119/EvidenceFlow.git
@@ -57,64 +77,76 @@ cd EvidenceFlow
 
 ---
 
-## 5. Create `.env`
+## 6. Generate Production Secrets & Create `.env`
 
-Copy the template and replace every placeholder password and key:
+`APP_ENV=production` **strictly refuses to start** if any placeholder password (`evidenceflow_dev_secret`, `evidenceflow_app_secret`, `evidenceflow_graph_secret`, `evidenceflow_redis_secret`, `evidenceflow_redis_security_secret`, `evidenceflow_qdrant_secret`, `your_api_key_here`, or short keys `< 16` chars) remains configured.
+
+Generate strong random secrets on the VM using `openssl rand`:
 
 ```bash
 cp .env.example .env
 chmod 600 .env
-nano .env
+
+# Generate unique secrets (hex 24 bytes = 48 chars)
+echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)"
+echo "POSTGRES_APP_PASSWORD=$(openssl rand -hex 24)"
+echo "QDRANT_API_KEY=$(openssl rand -hex 24)"
+echo "NEO4J_PASSWORD=$(openssl rand -hex 24)"
+echo "REDIS_PASSWORD=$(openssl rand -hex 24)"
+echo "REDIS_SECURITY_PASSWORD=$(openssl rand -hex 24)"
+echo "API_KEY=$(openssl rand -hex 32)"
+echo "MCP_AUTH_SECRET=$(openssl rand -hex 32)"
 ```
 
-Required production values in `.env`:
+Edit `.env` (`nano .env`) and set these production values using the generated secrets:
 ```env
 APP_ENV=production
 DEMO_MODE=true
-CADDY_SITE_ADDRESS=your-domain.example.com
+DEMO_DAILY_QUERY_CAP=150
+DOMAIN=evidenceflow-demo.duckdns.org
+# Keep LOG_QUERY_TEXT unset or false in production so user questions are never logged
+LOG_QUERY_TEXT=false
 
-# Strong unique secrets (production refuses *_secret dev placeholders)
-POSTGRES_PASSWORD=<generate-strong-password>
-POSTGRES_APP_PASSWORD=<generate-strong-password>
-QDRANT_API_KEY=<generate-strong-key>
-NEO4J_PASSWORD=<generate-strong-password-min-8-chars>
-REDIS_PASSWORD=<generate-strong-password>
-REDIS_SECURITY_PASSWORD=<generate-strong-password>
-
-# Server-only API key (Streamlit reads this server-side; never sent to browser)
-API_KEY=<generate-strong-random-api-key>
+POSTGRES_PASSWORD=<generated>
+POSTGRES_APP_PASSWORD=<generated>
+QDRANT_API_KEY=<generated>
+NEO4J_PASSWORD=<generated>
+REDIS_PASSWORD=<generated>
+REDIS_SECURITY_PASSWORD=<generated>
+API_KEY=<generated>
+MCP_AUTH_SECRET=<generated>
 
 # Optional live Gemini synthesis (leave blank for deterministic offline fallback)
 GEMINI_API_KEY=<your-google-ai-studio-key>
 GEMINI_MODEL=gemini-3.5-flash-lite
-
-# Optional tuning for 2 OCPU ARM latency (default pool=6; set 3 to reduce P95 tail)
-RERANKER_CANDIDATE_POOL=6
-FASTEMBED_THREADS=2
 ```
-
-> **No custom domain yet?** Leave `CADDY_SITE_ADDRESS=localhost` or set `CADDY_SITE_ADDRESS=:443` with `tls internal` in `Caddyfile` for testing, or use a free DuckDNS subdomain pointed at the VM's public IP for automatic Let's Encrypt HTTPS.
 
 ---
 
-## 6. Start the Stack
+## 7. Start the Stack & Prewarm Example Queries
 
 ```bash
 docker compose up -d --wait
 ```
 
-On first boot, `evidenceflow-app` runs PostgreSQL migrations, initializes the Neo4j schema, and loads the pre-computed Qdrant hybrid vectors (`data/processed/chunks_fastembed_vectors.npz`). Verify everything is healthy:
+On first boot, `evidenceflow-app` runs PostgreSQL migrations, initializes the Neo4j schema, loads the pre-computed Qdrant hybrid vectors (`data/processed/chunks_fastembed_vectors.npz`), warms up all three ONNX models (dense, sparse, reranker), and runs one warm-up query before `/health` returns `200 OK`.
 
+Optional: prewarm the built-in Streamlit example queries into Redis so first-click visitors get instant cached responses:
+```bash
+./scripts/prewarm.sh
+```
+
+Verify everything is healthy:
 ```bash
 docker compose ps
 curl -s http://127.0.0.1:8000/health
 ```
 
-Open `https://<your-domain>` in a browser to access the public Streamlit demo UI.
+Open `https://<your-DOMAIN>` in a browser. Visiting `http://<your-DOMAIN>` automatically redirects to `https://`.
 
 ---
 
-## 7. Memory Budget (< 8 GB) & Backups
+## 8. Memory Budget (< 8 GB), Backups & Downloading via `scp`
 
 | Service | Container Limit | Notes |
 | :--- | :---: | :--- |
@@ -124,13 +156,25 @@ Open `https://<your-domain>` in a browser to access the public Streamlit demo UI
 | `postgres` | `768m` | Checkpoints, `turns`, `step_ledger`, `claim_audit` |
 | `streamlit` | `512m` | Public demo UI (`DEMO_MODE=true`), internal network only |
 | `redis` | `384m` | 5-layer scoped cache (`--maxmemory 256mb`) |
-| `redis-security` | `192m` | Rate limits, budgets, thread ownership (`--maxmemory 128mb`) |
-| `caddy` | `128m` | Automatic HTTPS reverse proxy (`443` -> `streamlit:8501`) |
-| `backup` | `128m` | Daily `pg_dump` + `neo4j_data` archive (7-day retention) |
-| **Total Ceiling** | **7232m (~7.06 GiB)** | Leaves ~4.9 GiB headroom on a 12 GB VM |
+| `redis-security` | `192m` | Rate limits, budgets, daily demo cap, thread ownership (`--maxmemory 128mb`) |
+| `backup` | `512m` | Daily `pg_dump` + `neo4j_data` archive (7-day retention) |
+| `caddy` | `128m` | Automatic HTTPS reverse proxy (`80`/`443` -> `streamlit:8501`) |
+| **Total Ceiling** | **7616m (~7.44 GiB)** | Leaves ~4.5 GiB headroom on a 12 GB VM |
 
 Trigger a manual backup anytime:
 ```bash
 docker compose run --rm backup --once
 ```
-Backups are stored in the `evidenceflow_backup_data` Docker volume (`/backups/postgres` and `/backups/neo4j`).
+
+### Downloading Backups with `scp`
+Backups live inside the `evidenceflow_backup_data` Docker volume (`/backups/postgres` and `/backups/neo4j`). Copy them to a staging archive on the VM, then pull them to your local machine with `scp`:
+
+```bash
+# On the Oracle VM: package backups from the backup container
+docker compose cp backup:/backups ./backups-snapshot
+tar -czf ~/evidenceflow-backups-$(date +%F).tar.gz ./backups-snapshot
+rm -rf ./backups-snapshot
+
+# On your local machine (PowerShell or bash): download via scp
+scp -i ~/.ssh/oracle_arm_key ubuntu@<VM_PUBLIC_IP>:~/evidenceflow-backups-*.tar.gz ./
+```

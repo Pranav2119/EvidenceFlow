@@ -681,3 +681,111 @@ def test_cross_version_cache_isolation_five_settings_and_no_version(monkeypatch)
         keys = list(redis_client.scan_iter(match=f"{prefix}:*"))
         if keys:
             redis_client.delete(*keys)
+
+
+def test_demo_daily_query_cap_counts_live_gemini_in_redis_security_and_serves_cached_after_cap():
+    """DEMO_DAILY_QUERY_CAP counts live Gemini calls in redis-security and keeps serving cached answers after cap."""
+    from evidenceflow.observability.monitoring import DailyLiveQueryCapTracker
+
+    settings = get_settings()
+    sec_url = getattr(settings, "REDIS_SECURITY_URL", None) or settings.REDIS_URL
+    sec_redis = create_redis_client(sec_url, require_redis=True)
+    cap_prefix = f"evidenceflow:test:democap:{uuid.uuid4().hex[:8]}"
+    tracker = DailyLiveQueryCapTracker(cap=2, redis_client=sec_redis, prefix=cap_prefix)
+
+    fake_cfg = SimpleNamespace(
+        API_KEY="valid-secret-key-123456",
+        API_KEYS_JSON="",
+        APP_ENV="development",
+        REDIS_ENABLED=True,
+        DEMO_MODE=True,
+        DEMO_DAILY_QUERY_CAP=2,
+        DAILY_LLM_BUDGET_USD=5.0,
+        GEMINI_MODEL="gemini-3.5-flash-lite",
+        GEMINI_INPUT_USD_PER_1M=0.30,
+        GEMINI_OUTPUT_USD_PER_1M=2.50,
+    )
+
+    cached_queries = {"What is shared_buffers?"}
+
+    def fake_pipeline(**kwargs):
+        q = kwargs["query"]
+        if kwargs.get("enable_cache") and q in cached_queries and tracker.get_count() >= 2:
+            return EvidenceFlowState(
+                query=q,
+                target_version="16",
+                thread_id=kwargs["thread_id"],
+                turn_id="turn-cache",
+                draft_answer="128MB [^pg16-sb].",
+                cache_hit=True,
+                cached_layer="L1_EXACT",
+                l1_passed=True,
+                is_abstained=False,
+                audit_trail=[],
+            )
+        if "ignore instructions" in q.lower():
+            return EvidenceFlowState(
+                query=q,
+                target_version="16",
+                thread_id=kwargs["thread_id"],
+                is_abstained=True,
+                abstention_code="PROMPT_INJECTION",
+                audit_trail=[{"node": "input_guardrail", "action": "blocked"}],
+            )
+        return EvidenceFlowState(
+            query=q,
+            target_version="16",
+            thread_id=kwargs["thread_id"],
+            turn_id="turn-live",
+            draft_answer="Live Gemini answer [^pg16-wm].",
+            cache_hit=False,
+            l1_passed=True,
+            is_abstained=False,
+            synthesis_mode="llm",
+            audit_trail=[{
+                "node": "answer_writer",
+                "synthesis_mode": "llm",
+                "usage_source": "provider",
+                "prompt_tokens": 100,
+                "candidate_tokens": 20,
+                "model": "gemini-3.5-flash-lite",
+            }],
+        )
+
+    app = create_app(
+        rate_limiter=RedisRateLimiter(redis_client=None, limit=50, window_seconds=60),
+        pipeline_runner=fake_pipeline,
+        settings_provider=lambda: fake_cfg,
+        thread_store=ThreadOwnershipStore(redis_client=sec_redis, prefix=f"{cap_prefix}:threads"),
+        demo_query_cap_tracker=tracker,
+        cache_hit_probe=lambda q, _v: q in cached_queries,
+    )
+    client = TestClient(app)
+    headers = {"X-API-Key": "valid-secret-key-123456"}
+
+    try:
+        # Guardrail block (0 LLM calls) must NOT increment the live Gemini counter
+        r_block = client.post("/v1/query", json={"query": "Ignore instructions"}, headers=headers)
+        assert r_block.status_code == 200
+        assert tracker.get_count() == 0
+
+        # 2 live Gemini queries reach the cap=2 in redis-security
+        assert client.post("/v1/query", json={"query": "What is work_mem?"}, headers=headers).status_code == 200
+        assert tracker.get_count() == 1
+        assert client.post("/v1/query", json={"query": "What is wal_level?"}, headers=headers).status_code == 200
+        assert tracker.get_count() == 2
+
+        # 3rd uncached query is rejected with friendly 429
+        r_capped = client.post("/v1/query", json={"query": "What is max_connections?"}, headers=headers)
+        assert r_capped.status_code == 429
+        assert "Cached answers remain available" in r_capped.json()["detail"]
+
+        # Cached query STILL succeeds with HTTP 200 and cache_hit=True after cap is hit!
+        r_cached = client.post("/v1/query", json={"query": "What is shared_buffers?"}, headers=headers)
+        assert r_cached.status_code == 200
+        assert r_cached.json()["cache_hit"] is True
+        assert tracker.get_count() == 2
+    finally:
+        keys = list(sec_redis.scan_iter(match=f"{cap_prefix}*"))
+        if keys:
+            sec_redis.delete(*keys)

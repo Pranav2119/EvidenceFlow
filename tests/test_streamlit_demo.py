@@ -258,12 +258,14 @@ def test_demo_mode_hides_toggles_and_renders_backup_mode_and_friendly_errors(mon
     for err_obj, expected_text in [
         (ApiClientError("HTTP 429", status_code=429, detail="Rate limit exceeded", retry_after="12"), "shared API ceiling"),
         (ApiClientError("HTTP 429", status_code=429, detail="Daily LLM budget exceeded"), "spending budget reached"),
+        (ApiClientError("HTTP 429", status_code=429, detail="Daily live Gemini demo query cap reached (150/150). Cached answers remain available."), "cached answers remain available"),
         (ApiClientError("HTTP 503", status_code=503, detail="Rate limiting service unavailable"), "temporarily unavailable"),
     ]:
         with patch("evidenceflow.ui.client.query_api", side_effect=err_obj):
             submit_btn = next(b for b in at.button if "Run Query" in b.label)
             submit_btn.click().run(timeout=30)
         assert any(expected_text in el.value for el in at.error)
+    assert any("Privacy note" in c.value for c in at.caption)
 
 
 def test_visitor_limits_cooldown_hourly_cap_and_length_unit():

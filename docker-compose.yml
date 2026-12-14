@@ -175,6 +175,8 @@ services:
       API_RATE_LIMIT_WINDOW_SECONDS: ${API_RATE_LIMIT_WINDOW_SECONDS:-60}
       RETRIEVAL_TRIM_TAIL: ${RETRIEVAL_TRIM_TAIL:-false}
       RERANKER_CANDIDATE_POOL: ${RERANKER_CANDIDATE_POOL:-6}
+      DEMO_MODE: ${DEMO_MODE:-true}
+      DEMO_DAILY_QUERY_CAP: ${DEMO_DAILY_QUERY_CAP:-150}
       APP_ENV: ${APP_ENV:-development}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       LOG_FORMAT: ${LOG_FORMAT:-json}
@@ -241,10 +243,11 @@ services:
       streamlit:
         condition: service_healthy
     ports:
+      - "80:80"
       - "443:443"
       - "443:443/udp"
     environment:
-      CADDY_SITE_ADDRESS: ${CADDY_SITE_ADDRESS:-localhost}
+      DOMAIN: ${DOMAIN:-localhost}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
@@ -262,7 +265,7 @@ services:
     image: postgres:16-alpine
     container_name: evidenceflow-backup
     restart: unless-stopped
-    mem_limit: 128m
+    mem_limit: 512m
     depends_on:
       postgres:
         condition: service_healthy

@@ -44,14 +44,18 @@ def test_compose_oracle_memory_limits_restart_and_network_isolation():
     # Entire stack must stay strictly under 8 GB (8192 MiB)
     assert total_mib < 8192, f"Total mem_limit {total_mib} MiB exceeds 8 GB"
 
-    # Only caddy may bind a non-loopback public port (443 only)
+    # Only caddy may bind a non-loopback public port (80 and 443)
     for name, svc in services.items():
         ports = [str(p) for p in svc.get("ports", [])]
         if name == "caddy":
-            assert ports == ["443:443", "443:443/udp"]
+            assert ports == ["80:80", "443:443", "443:443/udp"]
         else:
             for p in ports:
                 assert p.startswith("127.0.0.1:"), f"Service {name} exposes non-loopback port {p}"
+
+    assert _parse_mem_mib(services["backup"]["mem_limit"]) == 512
+    assert services["caddy"]["environment"]["DOMAIN"].startswith("${DOMAIN")
+    assert "${DEMO_DAILY_QUERY_CAP" in services["app"]["environment"]["DEMO_DAILY_QUERY_CAP"]
 
     # Neo4j explicit heap and pagecache
     neo_env = services["neo4j"]["environment"]
@@ -69,7 +73,9 @@ def test_compose_oracle_memory_limits_restart_and_network_isolation():
 
 def test_caddyfile_backup_script_and_oracle_docs_exist():
     caddyfile = (ROOT / "Caddyfile").read_text(encoding="utf-8")
+    assert "{$DOMAIN:localhost}" in caddyfile
     assert "reverse_proxy streamlit:8501" in caddyfile
+    assert "disable_redirects" not in caddyfile
     assert "app:8000" not in caddyfile
     assert "/metrics" not in caddyfile
 
@@ -77,8 +83,12 @@ def test_caddyfile_backup_script_and_oracle_docs_exist():
     assert "pg_dump" in backup_sh
     assert "/neo4j_data" in backup_sh
 
+    prewarm_sh = (ROOT / "scripts" / "prewarm.sh").read_text(encoding="utf-8")
+    assert "/v1/query" in prewarm_sh
+    assert "shared_buffers" in prewarm_sh
+
     deploy_doc = (ROOT / "docs" / "deploy-oracle.md").read_text(encoding="utf-8")
-    for required in ["22", "443", "docker compose up -d --wait", ".env", "git clone"]:
+    for required in ["22", "80", "443", "DuckDNS", "iptables", "openssl rand", "scp", "docker compose up -d --wait"]:
         assert required in deploy_doc
 
     script_doc = (ROOT / "docs" / "demo-script-90s.md").read_text(encoding="utf-8")
@@ -86,3 +96,32 @@ def test_caddyfile_backup_script_and_oracle_docs_exist():
     assert "VERSION_MISSING" in script_doc
     assert "PROMPT_INJECTION" in script_doc
     assert "Cache" in script_doc
+
+
+def test_production_env_defaults_log_query_text_off_and_refuses_placeholders():
+    import pytest
+    from evidenceflow.config import Settings
+
+    # Production refuses placeholder secrets
+    with pytest.raises(ValueError, match="Security Violation"):
+        Settings(
+            _env_file=None,
+            APP_ENV="production",
+            POSTGRES_PASSWORD="evidenceflow_dev_secret",
+        )
+
+    # Valid strong production secrets succeed and default LOG_QUERY_TEXT to off
+    prod = Settings(
+        _env_file=None,
+        APP_ENV="production",
+        POSTGRES_PASSWORD="strong_pg_password_123456",
+        POSTGRES_APP_PASSWORD="strong_app_password_123456",
+        NEO4J_PASSWORD="strong_neo_password_123456",
+        REDIS_PASSWORD="strong_redis_password_123456",
+        REDIS_SECURITY_PASSWORD="strong_sec_password_123456",
+        QDRANT_API_KEY="strong_qdrant_key_123456",
+        API_KEY="strong_api_key_1234567890",
+        MCP_AUTH_SECRET="strong_mcp_secret_1234567890",
+    )
+    assert prod.should_log_query_text() is False
+    assert prod.DEMO_DAILY_QUERY_CAP == 150

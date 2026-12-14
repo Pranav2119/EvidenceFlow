@@ -125,6 +125,10 @@ def main() -> None:
         "Calls the FastAPI `/v1/query` endpoint with hybrid Qdrant retrieval, cross-encoder reranking, "
         "L1/L1.5 citation & value verification, and fail-closed guardrails."
     )
+    st.caption(
+        "Privacy note: In production (`LOG_QUERY_TEXT=false`), your question text is not written to application logs, "
+        "and each browser session receives an isolated random thread ID."
+    )
 
     api_url = (os.getenv("EVIDENCEFLOW_API_URL") or DEFAULT_API_URL).strip()
     api_key_override = ""

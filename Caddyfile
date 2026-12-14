@@ -1,7 +1,3 @@
-{
-    auto_https disable_redirects
-}
-
-{$CADDY_SITE_ADDRESS:localhost} {
+{$DOMAIN:localhost} {
     reverse_proxy streamlit:8501
 }
