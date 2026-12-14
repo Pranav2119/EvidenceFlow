@@ -77,8 +77,9 @@ sed -i "s/^DEMO_DAILY_GEMINI_CALL_CAP=.*/DEMO_DAILY_GEMINI_CALL_CAP=200/" .env
 cd ~/EvidenceFlow
 
 # Builds app image, runs migrations/schema/Qdrant load, warms ONNX models, starts UI + Caddy,
-# and automatically runs one-shot `prewarm` (checks /v1/cache/probe first on restarts).
-docker compose up -d --wait
+# and runs one-shot `prewarm` (checks /v1/cache/probe first on restarts so cached answers spend 0 quota).
+docker compose up -d --wait postgres qdrant neo4j redis redis-security app streamlit caddy backup
+docker compose up --exit-code-from prewarm prewarm
 
 # Verify services, one-shot prewarm exit status, and API readiness
 docker compose ps -a
