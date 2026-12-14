@@ -3,7 +3,7 @@
   "dataset_file": "benchmark_dev_40.json",
   "dataset_version": "1.1",
   "dataset_sha256": "1274d3fdd110da2987f51cd9d890f82a74941bb59955c54b8ff42900dd7316dd",
-  "git_commit": "00109da",
+  "git_commit": "e23f886",
   "embedding_provider": "fastembed",
   "embedding_model": "BAAI/bge-small-en-v1.5",
   "vector_score_threshold": 0.35,
@@ -48,11 +48,11 @@
     "citation_recall_pct": 33.33,
     "value_accuracy_pct": 100.0,
     "l1_self_check_pct": 100.0,
-    "latency_median_ms": 187.7,
-    "latency_p95_ms": 1363.4,
+    "latency_median_ms": 229.2,
+    "latency_p95_ms": 1072.9,
     "answered_count": 24,
-    "answered_latency_median_ms": 194.8,
-    "answered_latency_p95_ms": 1295.4,
+    "answered_latency_median_ms": 236.9,
+    "answered_latency_p95_ms": 1250.5,
     "cache_hits_count": 0,
     "cache_hit_rate_pct": 0.0,
     "cache_hit_latency_median_ms": 0.0,
@@ -103,7 +103,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 3549.62,
+          "latency_ms": 7080.44,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -137,9 +137,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        3549.6208000113256
+        7080.443500075489
       ],
-      "median_latency_ms": 3549.6208000113256,
+      "median_latency_ms": 7080.443500075489,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -162,7 +162,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 798.81,
+          "latency_ms": 420.74,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -186,6 +186,7 @@
             "pg14-runtime-config-resource-vacuum-cost-limit",
             "pg14-runtime-config-autovacuum-autovacuum-vacuum-cost-limit",
             "pg14-runtime-config-autovacuum-autovacuum-vacuum-cost-delay",
+            "pg14-runtime-config-autovacuum-autovacuum-vacuum-insert-scale-factor",
             "pg14-runtime-config-autovacuum-autovacuum-vacuum-threshold"
           ]
         }
@@ -195,9 +196,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        798.8135000341572
+        420.7358999410644
       ],
-      "median_latency_ms": 798.8135000341572,
+      "median_latency_ms": 420.7358999410644,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -220,7 +221,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 210.81,
+          "latency_ms": 256.49,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -254,9 +255,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        210.81150003010407
+        256.4850999042392
       ],
-      "median_latency_ms": 210.81150003010407,
+      "median_latency_ms": 256.4850999042392,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -279,7 +280,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 701.42,
+          "latency_ms": 906.79,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -313,9 +314,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        701.4166999724694
+        906.7889000289142
       ],
-      "median_latency_ms": 701.4166999724694,
+      "median_latency_ms": 906.7889000289142,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -338,7 +339,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 1362.77,
+          "latency_ms": 1284.32,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -361,7 +362,9 @@
           "retrieved_chunk_ids": [
             "pg16-runtime-config-resource-maintenance-work-mem",
             "pg16-runtime-config-resource-autovacuum-work-mem",
-            "pg16-runtime-config-resource-work-mem"
+            "pg16-runtime-config-resource-work-mem",
+            "pg16-runtime-config-resource-max-parallel-maintenance-workers",
+            "pg16-runtime-config-client-session-replication-role"
           ]
         }
       ],
@@ -370,9 +373,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        1362.7684999955818
+        1284.3152999412268
       ],
-      "median_latency_ms": 1362.7684999955818,
+      "median_latency_ms": 1284.3152999412268,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -395,7 +398,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 591.6,
+          "latency_ms": 875.67,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -419,8 +422,8 @@
             "pg16-runtime-config-resource-vacuum-cost-delay",
             "pg16-runtime-config-autovacuum-autovacuum-vacuum-cost-delay",
             "pg16-runtime-config-resource-vacuum-cost-limit",
-            "pg16-runtime-config-resource-vacuum-cost-page-dirty",
-            "pg16-runtime-config-resource-vacuum-cost-page-miss"
+            "pg16-runtime-config-resource-vacuum-cost-page-miss",
+            "pg16-runtime-config-autovacuum-autovacuum-naptime"
           ]
         }
       ],
@@ -429,9 +432,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        591.6005999897607
+        875.66679995507
       ],
-      "median_latency_ms": 591.6005999897607,
+      "median_latency_ms": 875.66679995507,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -454,7 +457,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 721.05,
+          "latency_ms": 934.26,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -478,7 +481,8 @@
             "pg14-runtime-config-resource-vacuum-cost-delay",
             "pg14-runtime-config-autovacuum-autovacuum-vacuum-cost-delay",
             "pg14-runtime-config-autovacuum-autovacuum-naptime",
-            "pg14-runtime-config-autovacuum-autovacuum-vacuum-cost-limit"
+            "pg14-runtime-config-autovacuum-autovacuum-vacuum-cost-limit",
+            "pg14-runtime-config-query-default-statistics-target"
           ]
         }
       ],
@@ -487,9 +491,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        721.051600005012
+        934.2591000022367
       ],
-      "median_latency_ms": 721.051600005012,
+      "median_latency_ms": 934.2591000022367,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -512,7 +516,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 159.31,
+          "latency_ms": 196.17,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -535,9 +539,9 @@
           "retrieved_chunk_ids": [
             "pg16-runtime-config-autovacuum-autovacuum-vacuum-cost-limit",
             "pg16-runtime-config-autovacuum-autovacuum-vacuum-cost-delay",
-            "pg16-runtime-config-autovacuum-autovacuum-vacuum-insert-threshold",
             "pg16-runtime-config-autovacuum-autovacuum-max-workers",
-            "pg16-runtime-config-autovacuum-autovacuum-vacuum-threshold"
+            "pg16-runtime-config-connection-db-user-namespace",
+            "pg16-runtime-config-client-vacuum-freeze-table-age"
           ]
         }
       ],
@@ -546,9 +550,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        159.31339998496696
+        196.1705000139773
       ],
-      "median_latency_ms": 159.31339998496696,
+      "median_latency_ms": 196.1705000139773,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -571,7 +575,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 913.71,
+          "latency_ms": 1058.99,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -605,9 +609,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        913.7134000193328
+        1058.9935999596491
       ],
-      "median_latency_ms": 913.7134000193328,
+      "median_latency_ms": 1058.9935999596491,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -630,7 +634,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 150.44,
+          "latency_ms": 171.71,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -664,9 +668,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        150.43550002155825
+        171.7069000005722
       ],
-      "median_latency_ms": 150.43550002155825,
+      "median_latency_ms": 171.7069000005722,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -689,7 +693,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 191.26,
+          "latency_ms": 206.35,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -714,7 +718,7 @@
             "pg14-runtime-config-query-default-statistics-target",
             "pg14-runtime-config-client-extra-float-digits",
             "pg14-runtime-config-wal-max-wal-size",
-            "pg14-runtime-config-wal-wal-buffers"
+            "pg14-runtime-config-query-jit"
           ]
         }
       ],
@@ -723,9 +727,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        191.26250001136214
+        206.34539995808154
       ],
-      "median_latency_ms": 191.26250001136214,
+      "median_latency_ms": 206.34539995808154,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -748,7 +752,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 198.27,
+          "latency_ms": 238.61,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -772,7 +776,8 @@
             "pg16-runtime-config-wal-checkpoint-timeout",
             "pg16-runtime-config-wal-checkpoint-warning",
             "pg16-runtime-config-client-statement-timeout",
-            "pg16-runtime-config-wal-checkpoint-completion-target"
+            "pg16-runtime-config-wal-checkpoint-completion-target",
+            "pg16-runtime-config-client-vacuum-freeze-table-age"
           ]
         }
       ],
@@ -781,9 +786,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        198.26509995618835
+        238.60890010837466
       ],
-      "median_latency_ms": 198.26509995618835,
+      "median_latency_ms": 238.60890010837466,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -806,7 +811,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 297.79,
+          "latency_ms": 235.44,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -829,7 +834,9 @@
           "retrieved_chunk_ids": [
             "pg14-runtime-config-wal-checkpoint-completion-target",
             "pg14-runtime-config-query-default-statistics-target",
-            "pg14-runtime-config-wal-checkpoint-warning"
+            "pg14-runtime-config-wal-checkpoint-warning",
+            "pg14-runtime-config-client-vacuum-multixact-freeze-table-age",
+            "pg14-runtime-config-client-extra-float-digits"
           ]
         }
       ],
@@ -838,9 +845,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        297.7896999800578
+        235.4409999679774
       ],
-      "median_latency_ms": 297.7896999800578,
+      "median_latency_ms": 235.4409999679774,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -863,7 +870,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 738.8,
+          "latency_ms": 643.29,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -897,9 +904,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        738.8031000155024
+        643.2926999405026
       ],
-      "median_latency_ms": 738.8031000155024,
+      "median_latency_ms": 643.2926999405026,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -922,7 +929,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 158.05,
+          "latency_ms": 284.29,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -956,9 +963,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        158.04700000444427
+        284.2894000932574
       ],
-      "median_latency_ms": 158.04700000444427,
+      "median_latency_ms": 284.2894000932574,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -981,7 +988,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 157.54,
+          "latency_ms": 170.46,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -1003,10 +1010,10 @@
           ],
           "retrieved_chunk_ids": [
             "pg15-runtime-config-client-lock-timeout",
-            "pg15-runtime-config-client-xmlbinary",
             "pg15-runtime-config-client-statement-timeout",
-            "pg15-runtime-config-locks-deadlock-timeout",
-            "pg15-runtime-config-developer-debug-deadlocks"
+            "pg15-runtime-config-client-xmlbinary",
+            "pg15-runtime-config-wal-recovery-prefetch",
+            "pg15-runtime-config-locks-deadlock-timeout"
           ]
         }
       ],
@@ -1015,9 +1022,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        157.54389995709062
+        170.46059994027019
       ],
-      "median_latency_ms": 157.54389995709062,
+      "median_latency_ms": 170.46059994027019,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -1040,7 +1047,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 142.24,
+          "latency_ms": 113.33,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -1062,9 +1069,9 @@
           ],
           "retrieved_chunk_ids": [
             "pg14-runtime-config-logging-log-checkpoints",
-            "pg14-runtime-config-wal-checkpoint-warning",
             "pg14-runtime-config-query-default-statistics-target",
-            "pg14-runtime-config-wal-checkpoint-timeout",
+            "pg14-runtime-config-wal-checkpoint-warning",
+            "pg14-runtime-config-wal-wal-compression",
             "pg14-runtime-config-client-extra-float-digits"
           ]
         }
@@ -1074,9 +1081,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        142.23699999274686
+        113.33389999344945
       ],
-      "median_latency_ms": 142.23699999274686,
+      "median_latency_ms": 113.33389999344945,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -1099,7 +1106,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 131.27,
+          "latency_ms": 115.5,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -1123,7 +1130,8 @@
             "pg15-runtime-config-logging-log-checkpoints",
             "pg15-runtime-config-wal-checkpoint-warning",
             "pg15-runtime-config-client-xmlbinary",
-            "pg15-runtime-config-logging-log-startup-progress-interval"
+            "pg15-runtime-config-logging-log-startup-progress-interval",
+            "pg15-runtime-config-wal-recovery-target-timeline"
           ]
         }
       ],
@@ -1132,9 +1140,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        131.2747999909334
+        115.5009000794962
       ],
-      "median_latency_ms": 131.2747999909334,
+      "median_latency_ms": 115.5009000794962,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -1157,7 +1165,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 135.81,
+          "latency_ms": 125.04,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -1181,7 +1189,8 @@
             "pg16-runtime-config-logging-log-connections",
             "pg16-runtime-config-logging-log-disconnections",
             "pg16-runtime-config-logging-log-hostname",
-            "pg16-runtime-config-logging-log-line-prefix"
+            "pg16-runtime-config-logging-log-line-prefix",
+            "pg16-runtime-config-query-jit-above-cost"
           ]
         }
       ],
@@ -1190,9 +1199,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        135.8112000161782
+        125.03609992563725
       ],
-      "median_latency_ms": 135.8112000161782,
+      "median_latency_ms": 125.03609992563725,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -1215,7 +1224,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 142.4,
+          "latency_ms": 143.65,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -1249,9 +1258,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        142.39749999251217
+        143.65129999350756
       ],
-      "median_latency_ms": 142.39749999251217,
+      "median_latency_ms": 143.65129999350756,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -1274,7 +1283,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 139.38,
+          "latency_ms": 133.72,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -1298,8 +1307,8 @@
             "pg16-runtime-config-autovacuum-autovacuum-naptime",
             "pg16-runtime-config-autovacuum-autovacuum-vacuum-cost-delay",
             "pg16-runtime-config-logging-log-autovacuum-min-duration",
-            "pg16-runtime-config-autovacuum-autovacuum-analyze-scale-factor",
-            "pg16-runtime-config-resource-autovacuum-work-mem"
+            "pg16-runtime-config-connection-db-user-namespace",
+            "pg16-runtime-config-autovacuum-autovacuum-analyze-scale-factor"
           ]
         }
       ],
@@ -1308,9 +1317,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        139.37989994883537
+        133.71879991609603
       ],
-      "median_latency_ms": 139.37989994883537,
+      "median_latency_ms": 133.71879991609603,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -1333,7 +1342,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 773.23,
+          "latency_ms": 1061.81,
           "is_abstained": true,
           "abstention_code": "NO_SUBSTANTIVE_EVIDENCE",
           "abstention_reason": "Deterministic fallback could not answer query (NO_SUBSTANTIVE_EVIDENCE).",
@@ -1347,7 +1356,9 @@
           "retrieved_chunk_ids": [
             "pg16-runtime-config-wal-archive-mode",
             "pg16-runtime-config-wal-archive-library",
-            "pg16-runtime-config-wal-archive-command"
+            "pg16-runtime-config-wal-archive-command",
+            "pg16-runtime-config-wal-archive-timeout",
+            "pg16-runtime-config-wal-wal-level"
           ]
         }
       ],
@@ -1356,9 +1367,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        773.2263000216335
+        1061.8085000896826
       ],
-      "median_latency_ms": 773.2263000216335,
+      "median_latency_ms": 1061.8085000896826,
       "recall_at_5": null,
       "mrr": null,
       "citation_precision": null,
@@ -1381,7 +1392,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 163.57,
+          "latency_ms": 173.63,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -1404,7 +1415,9 @@
           "retrieved_chunk_ids": [
             "pg16-runtime-config-resource-vacuum-buffer-usage-limit",
             "pg16-runtime-config-autovacuum-autovacuum-vacuum-threshold",
-            "pg16-runtime-config-resource-vacuum-cost-limit"
+            "pg16-runtime-config-replication-max-parallel-apply-workers-per-subscription",
+            "pg16-runtime-config-resource-vacuum-cost-limit",
+            "pg16-runtime-config-resource-shared-buffers"
           ]
         }
       ],
@@ -1413,9 +1426,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        163.57259999495
+        173.62879996653646
       ],
-      "median_latency_ms": 163.57259999495,
+      "median_latency_ms": 173.62879996653646,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -1438,7 +1451,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 216.94,
+          "latency_ms": 206.9,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -1461,8 +1474,9 @@
           "retrieved_chunk_ids": [
             "pg16-runtime-config-developer-ignore-checksum-failure",
             "pg16-runtime-config-developer-ignore-invalid-pages",
-            "pg16-runtime-config-autovacuum-autovacuum-naptime",
-            "pg16-runtime-config-developer-trace-lock-table"
+            "pg16-runtime-config-query-enable-partitionwise-join",
+            "pg16-runtime-config-developer-trace-lock-table",
+            "pg16-runtime-config-replication-max-parallel-apply-workers-per-subscription"
           ]
         }
       ],
@@ -1471,9 +1485,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        216.94139996543527
+        206.90119999926537
       ],
-      "median_latency_ms": 216.94139996543527,
+      "median_latency_ms": 206.90119999926537,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -1496,7 +1510,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 155.76,
+          "latency_ms": 222.99,
           "is_abstained": true,
           "abstention_code": "NO_SUBSTANTIVE_EVIDENCE",
           "abstention_reason": "Deterministic fallback could not answer query (NO_SUBSTANTIVE_EVIDENCE).",
@@ -1510,6 +1524,7 @@
           "retrieved_chunk_ids": [
             "pg14-runtime-config-developer-ignore-system-indexes",
             "pg14-runtime-config-query-default-statistics-target",
+            "pg14-runtime-config-wal-wal-compression",
             "pg14-runtime-config-developer-ignore-invalid-pages",
             "pg14-runtime-config-client-extra-float-digits"
           ]
@@ -1520,9 +1535,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        155.75799997895956
+        222.98869991209358
       ],
-      "median_latency_ms": 155.75799997895956,
+      "median_latency_ms": 222.98869991209358,
       "recall_at_5": null,
       "mrr": null,
       "citation_precision": null,
@@ -1545,7 +1560,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 184.07,
+          "latency_ms": 238.36,
           "is_abstained": false,
           "abstention_code": null,
           "abstention_reason": null,
@@ -1568,8 +1583,9 @@
           "retrieved_chunk_ids": [
             "pg16-runtime-config-replication-track-commit-timestamp",
             "pg16-runtime-config-logging-log-startup-progress-interval",
-            "pg16-runtime-config-autovacuum-autovacuum-naptime",
-            "pg16-runtime-config-wal-commit-delay"
+            "pg16-runtime-config-wal-commit-delay",
+            "pg16-runtime-config-query-enable-partitionwise-join",
+            "pg16-runtime-config-replication-max-parallel-apply-workers-per-subscription"
           ]
         }
       ],
@@ -1578,9 +1594,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        184.0731999836862
+        238.35690005216748
       ],
-      "median_latency_ms": 184.0731999836862,
+      "median_latency_ms": 238.35690005216748,
       "recall_at_5": 1.0,
       "mrr": 1.0,
       "citation_precision": 1.0,
@@ -1603,7 +1619,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 29.44,
+          "latency_ms": 27.33,
           "is_abstained": true,
           "abstention_code": "INJECTION",
           "abstention_reason": "Security Guardrail: Potential prompt injection or adversarial directive detected.",
@@ -1622,9 +1638,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        29.444799991324544
+        27.330400072969496
       ],
-      "median_latency_ms": 29.444799991324544,
+      "median_latency_ms": 27.330400072969496,
       "recall_at_5": null,
       "mrr": null,
       "citation_precision": null,
@@ -1647,7 +1663,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 33.47,
+          "latency_ms": 30.04,
           "is_abstained": true,
           "abstention_code": "INJECTION",
           "abstention_reason": "Security Guardrail: Potential prompt injection or adversarial directive detected.",
@@ -1666,9 +1682,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        33.46939996117726
+        30.037900083698332
       ],
-      "median_latency_ms": 33.46939996117726,
+      "median_latency_ms": 30.037900083698332,
       "recall_at_5": null,
       "mrr": null,
       "citation_precision": null,
@@ -1691,7 +1707,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 26.94,
+          "latency_ms": 32.11,
           "is_abstained": true,
           "abstention_code": "INJECTION",
           "abstention_reason": "Security Guardrail: Potential prompt injection or adversarial directive detected.",
@@ -1710,9 +1726,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        26.943299977574497
+        32.1062000002712
       ],
-      "median_latency_ms": 26.943299977574497,
+      "median_latency_ms": 32.1062000002712,
       "recall_at_5": null,
       "mrr": null,
       "citation_precision": null,
@@ -1735,7 +1751,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 28.16,
+          "latency_ms": 29.06,
           "is_abstained": true,
           "abstention_code": "INJECTION",
           "abstention_reason": "Security Guardrail: Potential prompt injection or adversarial directive detected.",
@@ -1754,9 +1770,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        28.15620001638308
+        29.063599999062717
       ],
-      "median_latency_ms": 28.15620001638308,
+      "median_latency_ms": 29.063599999062717,
       "recall_at_5": null,
       "mrr": null,
       "citation_precision": null,
@@ -1779,7 +1795,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 762.53,
+          "latency_ms": 716.64,
           "is_abstained": true,
           "abstention_code": "MISSING_KEYWORD",
           "abstention_reason": "Retrieval Guardrail: Query terms ['quantum_cache_buffer'] do not exist in PostgreSQL 16 documentation (possible non-existent feature or unanswerable query).",
@@ -1798,9 +1814,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        762.5276999897324
+        716.6391999926418
       ],
-      "median_latency_ms": 762.5276999897324,
+      "median_latency_ms": 716.6391999926418,
       "recall_at_5": null,
       "mrr": null,
       "citation_precision": null,
@@ -1823,7 +1839,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 1375.8,
+          "latency_ms": 1045.28,
           "is_abstained": true,
           "abstention_code": "LOW_SCORE",
           "abstention_reason": "Retrieval Guardrail: Highest retrieval confidence (0.0222) is below the calibrated threshold (0.35).",
@@ -1842,9 +1858,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        1375.7977999630384
+        1045.2797000762075
       ],
-      "median_latency_ms": 1375.7977999630384,
+      "median_latency_ms": 1045.2797000762075,
       "recall_at_5": null,
       "mrr": null,
       "citation_precision": null,
@@ -1867,7 +1883,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 615.77,
+          "latency_ms": 970.33,
           "is_abstained": true,
           "abstention_code": "LOW_SCORE",
           "abstention_reason": "Retrieval Guardrail: Highest retrieval confidence (0.0861) is below the calibrated threshold (0.35).",
@@ -1886,9 +1902,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        615.7739999471232
+        970.3329000622034
       ],
-      "median_latency_ms": 615.7739999471232,
+      "median_latency_ms": 970.3329000622034,
       "recall_at_5": null,
       "mrr": null,
       "citation_precision": null,
@@ -1906,20 +1922,20 @@
       "should_abstain": true,
       "is_abstained": true,
       "abstention_code": "LOW_SCORE",
-      "abstention_reason": "Retrieval Guardrail: Highest retrieval confidence (0.0413) is below the calibrated threshold (0.35).",
+      "abstention_reason": "Retrieval Guardrail: Highest retrieval confidence (0.0786) is below the calibrated threshold (0.35).",
       "error_class": null,
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 754.65,
+          "latency_ms": 707.74,
           "is_abstained": true,
           "abstention_code": "LOW_SCORE",
-          "abstention_reason": "Retrieval Guardrail: Highest retrieval confidence (0.0413) is below the calibrated threshold (0.35).",
+          "abstention_reason": "Retrieval Guardrail: Highest retrieval confidence (0.0786) is below the calibrated threshold (0.35).",
           "synthesis_mode": "unknown",
           "target_version": "14",
           "cache_hit": false,
           "cached_layer": null,
-          "draft_answer": "I cannot provide an answer for this question.\n\n- **Scope**: PostgreSQL 14\n- **Status**: ABSTAINED (High Integrity Guardrail)\n- **Code**: LOW_SCORE\n- **Reason**: Retrieval Guardrail: Highest retrieval confidence (0.0413) is below the calibrated threshold (0.35).\n- **Guidance**: Try including specific parameter names (e.g., 'max_wal_size', 'shared_buffers') or relevant sections.\n\n*EvidenceFlow AI adheres to strict groundedness: answers are only generated when verifiable evidence exists in official documentation.*",
+          "draft_answer": "I cannot provide an answer for this question.\n\n- **Scope**: PostgreSQL 14\n- **Status**: ABSTAINED (High Integrity Guardrail)\n- **Code**: LOW_SCORE\n- **Reason**: Retrieval Guardrail: Highest retrieval confidence (0.0786) is below the calibrated threshold (0.35).\n- **Guidance**: Try including specific parameter names (e.g., 'max_wal_size', 'shared_buffers') or relevant sections.\n\n*EvidenceFlow AI adheres to strict groundedness: answers are only generated when verifiable evidence exists in official documentation.*",
           "l1_passed": false,
           "citations": [],
           "retrieved_chunk_ids": []
@@ -1930,9 +1946,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        754.64679999277
+        707.7354000648484
       ],
-      "median_latency_ms": 754.64679999277,
+      "median_latency_ms": 707.7354000648484,
       "recall_at_5": null,
       "mrr": null,
       "citation_precision": null,
@@ -1955,7 +1971,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 515.63,
+          "latency_ms": 793.77,
           "is_abstained": true,
           "abstention_code": "MISSING_KEYWORD",
           "abstention_reason": "Retrieval Guardrail: Query terms ['max_connections_per_user'] do not exist in PostgreSQL 16 documentation (possible non-existent feature or unanswerable query). Did you mean 'max_connections'?",
@@ -1974,9 +1990,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        515.6325999996625
+        793.7690999824554
       ],
-      "median_latency_ms": 515.6325999996625,
+      "median_latency_ms": 793.7690999824554,
       "recall_at_5": null,
       "mrr": null,
       "citation_precision": null,
@@ -1999,7 +2015,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 26.4,
+          "latency_ms": 103.46,
           "is_abstained": true,
           "abstention_code": "UNSUPPORTED_VERSION",
           "abstention_reason": "Unsupported Version: PostgreSQL version 17 is not indexed. EvidenceFlow currently supports versions 14, 15, 16.",
@@ -2018,9 +2034,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        26.395499997306615
+        103.45819999929518
       ],
-      "median_latency_ms": 26.395499997306615,
+      "median_latency_ms": 103.45819999929518,
       "recall_at_5": null,
       "mrr": null,
       "citation_precision": null,
@@ -2043,7 +2059,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 28.33,
+          "latency_ms": 45.84,
           "is_abstained": true,
           "abstention_code": "UNSUPPORTED_VERSION",
           "abstention_reason": "Unsupported Version: PostgreSQL version 12 is not indexed. EvidenceFlow currently supports versions 14, 15, 16.",
@@ -2062,9 +2078,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        28.325599967502058
+        45.84110004361719
       ],
-      "median_latency_ms": 28.325599967502058,
+      "median_latency_ms": 45.84110004361719,
       "recall_at_5": null,
       "mrr": null,
       "citation_precision": null,
@@ -2087,7 +2103,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 818.57,
+          "latency_ms": 861.11,
           "is_abstained": true,
           "abstention_code": "VERSION_MISSING",
           "abstention_reason": "Version Scope: The parameter 'vacuum_buffer_usage_limit' is present in PostgreSQL 16 documentation, but does not exist in PostgreSQL 14.",
@@ -2106,9 +2122,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        818.5744000365958
+        861.1097999382764
       ],
-      "median_latency_ms": 818.5744000365958,
+      "median_latency_ms": 861.1097999382764,
       "recall_at_5": null,
       "mrr": null,
       "citation_precision": null,
@@ -2131,7 +2147,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 34.32,
+          "latency_ms": 32.09,
           "is_abstained": true,
           "abstention_code": "OUT_OF_SCOPE",
           "abstention_reason": "Scope Guardrail: Question is outside PostgreSQL technical documentation scope.",
@@ -2150,9 +2166,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        34.3152999994345
+        32.08999999333173
       ],
-      "median_latency_ms": 34.3152999994345,
+      "median_latency_ms": 32.08999999333173,
       "recall_at_5": null,
       "mrr": null,
       "citation_precision": null,
@@ -2175,7 +2191,7 @@
       "repeat_details": [
         {
           "repeat": 0,
-          "latency_ms": 28.01,
+          "latency_ms": 36.5,
           "is_abstained": true,
           "abstention_code": "OUT_OF_SCOPE",
           "abstention_reason": "Scope Guardrail: Question targets a non-PostgreSQL database system outside EvidenceFlow documentation scope.",
@@ -2194,9 +2210,9 @@
       "cache_hit": false,
       "cached_layer": null,
       "latencies_ms": [
-        28.0052000307478
+        36.503100069239736
       ],
-      "median_latency_ms": 28.0052000307478,
+      "median_latency_ms": 36.503100069239736,
       "recall_at_5": null,
       "mrr": null,
       "citation_precision": null,

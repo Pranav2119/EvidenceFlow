@@ -12,18 +12,20 @@
 
 All percentages below show exact counts on the clean, non-overlapping 50-case test set (`37` answerable cases, `13` expected refusals, `10` qualifier-bearing cases; zero tuning performed on this set):
 
-| Configuration | Decision Accuracy | Answerable Coverage | Retrieval R@1 | Retrieval R@5 | MRR | Qualifier Pres. | Unexpected Answers | Median / P95 Latency |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Legacy Dense (`0.60`, Offline, 3-rep)** | 68.0% (34/50) | 56.8% (21/37) | 86.5% (32/37) | 89.2% (33/37) | 0.8784 | 30.0% (3/10) | 0.0% (0/13) | 174.3 / 464.3 ms |
-| **Hybrid Option 4 (`0.35`, Offline, 3-rep)** | 74.0% (37/50) | 64.9% (24/37) | **97.3%** (36/37) | **100.0%** (37/37) | **0.9865** | 30.0% (3/10) | 0.0% (0/13) | **120.5** / 1144.7 ms |
-| **Hybrid Option 4 (`0.35`, Gemini ON)** | **94.0%** (47/50) | **91.9%** (34/37) | **97.3%** (36/37) | **100.0%** (37/37) | **0.9865** | **90.0%** (9/10) | 0.0% (0/13) | 1034.6 / 4540.5 ms |
+| Configuration | Decision Accuracy | Answerable Coverage | Paraphrased (15) | Retrieval R@1 | Retrieval R@5 | MRR | Qualifier Pres. | Unexpected Answers | Median / P95 Latency |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Legacy Dense (`0.60`, Offline, 3-rep)** | 68.0% (34/50) | 56.8% (21/37) | 2/15 | 86.5% (32/37) | 89.2% (33/37) | 0.8784 | 30.0% (3/10) | 0.0% (0/13) | 174.3 / 464.3 ms |
+| **Hybrid Option 4 (`0.35`, Offline, 3-rep)** | 74.0% (37/50) | 64.9% (24/37) | 2/15 | **97.3%** (36/37) | **100.0%** (37/37) | **0.9865** | 30.0% (3/10) | 0.0% (0/13) | **120.5** / 1144.7 ms |
+| **Hybrid Option 4 (`0.35`, Gemini ON)** | **94.0%** (47/50) | **91.9%** (34/37) | **7/15** strict<br>(**13/15** value-correct) | **97.3%** (36/37) | **100.0%** (37/37) | **0.9865** | **90.0%** (9/10) | 0.0% (0/13) | 1034.6 / 4540.5 ms |
+
+> **Paraphrased (`paraphrased_no_identifier`, 15 cases) Breakdown (Gemini ON):** The scorer strictly checks whether the hidden PostgreSQL parameter name appears (`7/15` strict). Across the remaining 8 cases, **6 answers stated the exact right configuration value** without naming the unmentioned parameter (`13/15` value-correct), and **2 cases were false refusals** (`unseen_para_09` and `unseen_para_13`, rejected by the L1.5 verifier with `VALUE_MISMATCH`). Benchmark scorer and labels are unchanged.
 
 See [baselines/README.md](baselines/README.md) and [docs/known-limitations.md](docs/known-limitations.md) for per-category breakdowns, historical baselines, and known limitations.
 
 The production path combines:
 1. **Input Guardrails & Thread Isolation**: Blocks prompt injections, unsupported versions, and off-domain inputs before retrieval, while binding HTTP `thread_id` ownership in a dedicated non-evicting Redis instance (`redis-security`).
 2. **Qdrant Native Hybrid Search + Cross-Encoder Reranking**: Queries version-filtered Qdrant named vectors (`dense` `BAAI/bge-small-en-v1.5` + `sparse` `Qdrant/bm25` fused with RRF), reranked via `Xenova/ms-marco-MiniLM-L-6-v2` with exact-GUC fast-skip optimization (`Option 4`, `< 300 ms` offline median) or legacy `RETRIEVAL_MODE=dense`.
-3. **5-Layer Scoped Redis Cache (`v3`)**: Keys exact (`L1`) and retrieval (`L3`) entries by normalized query, version scope, retrieval mode, score threshold, and reranker model, validating cited passage SHA-256 hashes against PostgreSQL/Qdrant before serving hits at `$0` cost.
+3. **5-Layer Scoped Redis Cache (`v4`)**: Keys exact (`L1`) and retrieval (`L3`) entries by normalized query, version scope, retrieval mode, score threshold, reranker model, and `RETRIEVAL_TRIM_TAIL`, validating cited passage SHA-256 hashes against PostgreSQL/Qdrant before serving hits at `$0` cost.
 4. **L1/L1.5 & Selective L2 Verification + Append-Only Audit**: Enforces verbatim chunk-ID citations, typed numeric/unit verification, and selective cross-version/multi-source L2 arbitration before recording immutable `turns`, `step_ledger`, and `claim_audit` rows in PostgreSQL (and optional Neo4j memory).
 
 ---
@@ -104,7 +106,7 @@ With the FastAPI service running (via `docker compose up -d --wait` or `uv run u
 uv sync --frozen
 uv run streamlit run src/evidenceflow/ui/streamlit_app.py
 ```
-For public or shared demo hosting, set `DEMO_MODE=true` in the Streamlit process environment so the API key stays strictly server-side, cache/memory toggles are hidden, and each browser session receives an isolated random `thread_id`.
+For public or shared demo hosting, set `DEMO_MODE=true` in the Streamlit process environment so the API key stays strictly server-side, cache/memory toggles are hidden, and each browser session receives an isolated random `thread_id`. Streamlit also enforces per-visitor session limits (5s cooldown, 20 questions/hour, and 500-character query cap) on top of the global FastAPI rate limit and daily LLM budget ceiling, surfacing friendly notices when any limit is reached.
 
 Open `http://127.0.0.1:8501` to ask questions or click built-in examples (normal, **version-mixup**, and **unsafe prompt-injection** cases), inspect the **VERIFIED / ABSTAINED** and **Backup Mode** badges, view expandable cited sources with SHA-256 hashes, and monitor per-request latency and cost.
 

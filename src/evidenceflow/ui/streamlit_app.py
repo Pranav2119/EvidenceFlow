@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from typing import Any, Dict, Optional
 
 from dotenv import load_dotenv
@@ -13,6 +14,7 @@ from evidenceflow.ui.client import (
     DEFAULT_API_URL,
     EXAMPLE_QUESTIONS,
     ApiClientError,
+    check_visitor_limits,
     format_backup_mode_badge,
     format_cost_display,
     format_friendly_error,
@@ -20,6 +22,7 @@ from evidenceflow.ui.client import (
     format_verification_badge,
     generate_session_thread_id,
     get_server_api_key,
+    get_visitor_limits,
     is_demo_mode,
 )
 
@@ -110,6 +113,12 @@ def main() -> None:
         st.session_state["last_result"] = None
     if "last_error" not in st.session_state:
         st.session_state["last_error"] = None
+    if "last_limit_notice" not in st.session_state:
+        st.session_state["last_limit_notice"] = None
+    if "visitor_query_timestamps" not in st.session_state:
+        st.session_state["visitor_query_timestamps"] = []
+
+    limits = get_visitor_limits()
 
     st.title("EvidenceFlow AI — Inspectable PostgreSQL RAG")
     st.caption(
@@ -175,28 +184,47 @@ def main() -> None:
             height=90,
             placeholder="Ask a versioned PostgreSQL 14/15/16 configuration question...",
         )
+        st.caption(
+            f"Visitor limits: max {limits['max_query_length']} characters, "
+            f"{int(limits['cooldown_seconds'])}s cooldown between questions, "
+            f"{limits['max_per_hour']} questions/hour per session."
+        )
         submitted = st.form_submit_button("Run Query", type="primary")
 
     if submitted:
-        selected_version: Optional[str] = (
-            None if st.session_state["version_choice"] == "Auto-detect" else st.session_state["version_choice"]
+        allowed, limit_msg, pruned_ts = check_visitor_limits(
+            query_text,
+            st.session_state.get("visitor_query_timestamps", []),
         )
-        effective_key = api_key_override.strip() or get_server_api_key()
-        with st.spinner("Querying /v1/query..."):
-            try:
-                response = ui_client.query_api(
-                    api_url=api_url,
-                    api_key=effective_key,
-                    query=query_text,
-                    version=selected_version,
-                    thread_id=thread_id,
-                    enable_cache=enable_cache,
-                    enable_memory=enable_memory,
-                )
-                st.session_state["last_result"] = response
-                st.session_state["last_error"] = None
-            except (ApiClientError, ValueError) as exc:
-                st.session_state["last_error"] = format_friendly_error(exc)
+        st.session_state["visitor_query_timestamps"] = pruned_ts
+        if not allowed:
+            st.session_state["last_limit_notice"] = limit_msg
+            st.session_state["last_error"] = None
+        else:
+            st.session_state["last_limit_notice"] = None
+            st.session_state["visitor_query_timestamps"] = pruned_ts + [time.time()]
+            selected_version: Optional[str] = (
+                None if st.session_state["version_choice"] == "Auto-detect" else st.session_state["version_choice"]
+            )
+            effective_key = api_key_override.strip() or get_server_api_key()
+            with st.spinner("Querying /v1/query..."):
+                try:
+                    response = ui_client.query_api(
+                        api_url=api_url,
+                        api_key=effective_key,
+                        query=query_text,
+                        version=selected_version,
+                        thread_id=thread_id,
+                        enable_cache=enable_cache,
+                        enable_memory=enable_memory,
+                    )
+                    st.session_state["last_result"] = response
+                    st.session_state["last_error"] = None
+                except (ApiClientError, ValueError) as exc:
+                    st.session_state["last_error"] = format_friendly_error(exc)
+
+    if st.session_state.get("last_limit_notice"):
+        st.warning(st.session_state["last_limit_notice"])
 
     if st.session_state.get("last_error"):
         st.error(st.session_state["last_error"])

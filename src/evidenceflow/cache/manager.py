@@ -160,10 +160,11 @@ class ScopedCacheManager:
             "evictions": 0,
         }
 
-    def _active_retrieval_scope(self) -> Tuple[str, float, str]:
-        """Returns active (retrieval_mode, score_threshold, reranker_model) from settings."""
+    def _active_retrieval_scope(self) -> Tuple[str, float, str, bool]:
+        """Returns active (retrieval_mode, score_threshold, reranker_model, retrieval_trim_tail) from settings."""
         settings = get_settings()
         mode = str(getattr(settings, "RETRIEVAL_MODE", "hybrid") or "hybrid").strip().lower()
+        trim_tail = bool(getattr(settings, "RETRIEVAL_TRIM_TAIL", False))
         if mode == "dense":
             thresh = float(getattr(settings, "RETRIEVAL_DENSE_SCORE_THRESHOLD", 0.60))
             reranker = "none"
@@ -174,28 +175,28 @@ class ScopedCacheManager:
                 if bool(getattr(settings, "ENABLE_RERANKER", True))
                 else "none"
             )
-        return mode, thresh, reranker
+        return mode, thresh, reranker, trim_tail
 
     def _flush_legacy_entries_on_upgrade(self) -> int:
         """
-        Flushes legacy (pre-v3) cache entries in Redis once when upgrading to
-        retrieval-scoped v3 cache keys, leaving security Redis untouched.
+        Flushes legacy (pre-v4) cache entries in Redis once when upgrading to
+        v4 retrieval-and-trim-scoped cache keys, leaving security Redis untouched.
         """
         if self._redis_client is None:
             return 0
         marker_key = f"{self.key_prefix}:cache_schema_version"
         try:
             current = self._redis_client.get(marker_key)
-            if current == "v3":
+            if current == "v4":
                 return 0
             old_keys = list(self._redis_client.scan_iter(match=f"{self.key_prefix}:*"))
             deleted = 0
             if old_keys:
                 deleted = int(self._redis_client.delete(*old_keys) or 0)
-            self._redis_client.set(marker_key, "v3")
+            self._redis_client.set(marker_key, "v4")
             if deleted:
                 logger.info(
-                    "Flushed %d legacy cache entries under prefix '%s' on upgrade to v3 retrieval-scoped keys.",
+                    "Flushed %d legacy cache entries under prefix '%s' on upgrade to v4 retrieval-scoped keys.",
                     deleted,
                     self.key_prefix,
                 )
@@ -284,7 +285,7 @@ class ScopedCacheManager:
         intent: str = "query",
     ) -> Optional[ExactCacheEntry]:
         """Look up an exact match in Layer 1 by composite HMAC scope key."""
-        mode, thresh, reranker = self._active_retrieval_scope()
+        mode, thresh, reranker, trim_tail = self._active_retrieval_scope()
         key = generate_scope_key(
             query=query,
             target_versions=target_versions,
@@ -295,6 +296,7 @@ class ScopedCacheManager:
             retrieval_mode=mode,
             score_threshold=thresh,
             reranker_model=reranker,
+            retrieval_trim_tail=trim_tail,
         )
 
         with self._lock:
@@ -324,7 +326,7 @@ class ScopedCacheManager:
         """Store a verified answer in Layer 1 with composite scope key."""
         cfg_v = config_version or self.default_config_version
         grd_v = guardrail_version or self.default_guardrail_version
-        mode, thresh, reranker = self._active_retrieval_scope()
+        mode, thresh, reranker, trim_tail = self._active_retrieval_scope()
 
         key = generate_scope_key(
             query=query,
@@ -336,6 +338,7 @@ class ScopedCacheManager:
             retrieval_mode=mode,
             score_threshold=thresh,
             reranker_model=reranker,
+            retrieval_trim_tail=trim_tail,
         )
 
         # Normalize versions list
@@ -357,6 +360,7 @@ class ScopedCacheManager:
             retrieval_mode=mode,
             score_threshold=thresh,
             reranker_model=reranker,
+            retrieval_trim_tail=trim_tail,
             answer=answer,
             citations=citations,
         )
@@ -396,7 +400,7 @@ class ScopedCacheManager:
         cutoff = threshold if threshold is not None else self.semantic_threshold
         cfg_v = config_version or self.default_config_version
         grd_v = guardrail_version or self.default_guardrail_version
-        mode, thresh, reranker = self._active_retrieval_scope()
+        mode, thresh, reranker, trim_tail = self._active_retrieval_scope()
 
         # Target version set for filtering
         if target_versions is None:
@@ -423,6 +427,7 @@ class ScopedCacheManager:
                         entry.retrieval_mode != mode
                         or abs(float(entry.score_threshold) - thresh) > 1e-6
                         or entry.reranker_model != reranker
+                        or bool(getattr(entry, "retrieval_trim_tail", False)) != trim_tail
                     ):
                         continue
                     # 3. Intent filter
@@ -465,7 +470,7 @@ class ScopedCacheManager:
         """Store a verified answer and embedding in Layer 2."""
         cfg_v = config_version or self.default_config_version
         grd_v = guardrail_version or self.default_guardrail_version
-        mode, thresh, reranker = self._active_retrieval_scope()
+        mode, thresh, reranker, trim_tail = self._active_retrieval_scope()
 
         if target_versions is None:
             v_list = ["any"]
@@ -487,6 +492,7 @@ class ScopedCacheManager:
             retrieval_mode=mode,
             score_threshold=thresh,
             reranker_model=reranker,
+            retrieval_trim_tail=trim_tail,
             answer=answer,
             citations=citations,
         )
@@ -513,7 +519,7 @@ class ScopedCacheManager:
         top_k: int = 5,
     ) -> Optional[RetrievalCacheEntry]:
         """Look up cached passage IDs and scores for query + version + retrieval config."""
-        mode, thresh, reranker = self._active_retrieval_scope()
+        mode, thresh, reranker, trim_tail = self._active_retrieval_scope()
         key = generate_retrieval_key(
             query=query,
             target_versions=target_versions,
@@ -522,6 +528,7 @@ class ScopedCacheManager:
             retrieval_mode=mode,
             score_threshold=thresh,
             reranker_model=reranker,
+            retrieval_trim_tail=trim_tail,
         )
 
         with self._lock:
@@ -546,7 +553,7 @@ class ScopedCacheManager:
         top_k: int = 5,
     ) -> RetrievalCacheEntry:
         """Cache retrieval results to bypass vector + BM25 search."""
-        mode, thresh, reranker = self._active_retrieval_scope()
+        mode, thresh, reranker, trim_tail = self._active_retrieval_scope()
         key = generate_retrieval_key(
             query=query,
             target_versions=target_versions,
@@ -555,6 +562,7 @@ class ScopedCacheManager:
             retrieval_mode=mode,
             score_threshold=thresh,
             reranker_model=reranker,
+            retrieval_trim_tail=trim_tail,
         )
 
         if target_versions is None:
@@ -572,6 +580,7 @@ class ScopedCacheManager:
             retrieval_mode=mode,
             score_threshold=thresh,
             reranker_model=reranker,
+            retrieval_trim_tail=trim_tail,
             passage_ids=passage_ids,
             scores=scores,
         )

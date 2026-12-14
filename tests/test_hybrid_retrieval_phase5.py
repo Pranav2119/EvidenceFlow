@@ -30,6 +30,7 @@ def test_phase5_config_defaults_and_legacy_dense_flag():
     assert s.RERANKER_MODEL == "Xenova/ms-marco-MiniLM-L-6-v2"
     assert s.RETRIEVAL_SCORE_THRESHOLD == 0.35
     assert s.RETRIEVAL_DENSE_SCORE_THRESHOLD == 0.60
+    assert s.RETRIEVAL_TRIM_TAIL is False
 
 
 def test_legacy_dense_mode_preserves_search_and_cutoff():
@@ -101,6 +102,7 @@ def test_hybrid_mode_reranks_exact_boundary_and_filters_tail_noise():
         ENABLE_RERANKER=True,
         HYBRID_PREFETCH_LIMIT=20,
         RETRIEVAL_SCORE_THRESHOLD=0.35,
+        RETRIEVAL_TRIM_TAIL=True,
     )
 
     def _fake_rerank(_q, passages):
@@ -195,6 +197,9 @@ def test_cache_keys_scope_retrieval_mode_threshold_and_reranker():
     assert base_scope != generate_scope_key(
         q, "16", retrieval_mode="hybrid", score_threshold=0.35, reranker_model="BAAI/bge-reranker-base"
     )
+    assert base_scope != generate_scope_key(
+        q, "16", retrieval_mode="hybrid", score_threshold=0.35, reranker_model="Xenova/ms-marco-MiniLM-L-6-v2", retrieval_trim_tail=True
+    )
 
     base_ret = generate_retrieval_key(
         q, "16", top_k=5, retrieval_mode="hybrid", score_threshold=0.35, reranker_model="Xenova/ms-marco-MiniLM-L-6-v2"
@@ -204,6 +209,9 @@ def test_cache_keys_scope_retrieval_mode_threshold_and_reranker():
     )
     assert base_ret != generate_retrieval_key(
         q, "16", top_k=5, retrieval_mode="hybrid", score_threshold=0.50, reranker_model="Xenova/ms-marco-MiniLM-L-6-v2"
+    )
+    assert base_ret != generate_retrieval_key(
+        q, "16", top_k=5, retrieval_mode="hybrid", score_threshold=0.35, reranker_model="Xenova/ms-marco-MiniLM-L-6-v2", retrieval_trim_tail=True
     )
 
 
@@ -219,8 +227,8 @@ def test_cached_dense_result_never_served_in_hybrid_mode_and_flushes_legacy(monk
     redis_client.hset(legacy_key, "stale-v2-entry", "{}")
 
     cm = ScopedCacheManager(redis_client=redis_client, key_prefix=prefix)
-    # Upgrade flush must have deleted legacy v2 hash and stamped v3 schema marker
-    assert redis_client.get(f"{prefix}:cache_schema_version") == "v3"
+    # Upgrade flush must have deleted legacy v2/v3 hash and stamped v4 schema marker
+    assert redis_client.get(f"{prefix}:cache_schema_version") == "v4"
     assert redis_client.exists(legacy_key) == 0
 
     set_cache_manager(cm)
@@ -252,6 +260,57 @@ def test_cached_dense_result_never_served_in_hybrid_mode_and_flushes_legacy(monk
             query=query, version="16", thread_id=f"{prefix}-h2", use_postgres_checkpointer=False, enable_cache=True, enable_memory=False
         )
         assert r_hybrid_2.cache_hit is True
+    finally:
+        set_cache_manager(None)
+        keys = list(redis_client.scan_iter(match=f"{prefix}:*"))
+        if keys:
+            redis_client.delete(*keys)
+
+
+def test_cached_trim_tail_never_served_across_trim_settings_and_flushes_v3(monkeypatch):
+    import uuid
+
+    settings = get_settings()
+    redis_client = create_redis_client(settings.REDIS_URL, require_redis=True)
+    prefix = f"evidenceflow:test:trim_iso:{uuid.uuid4().hex[:8]}"
+
+    # Simulate legacy v3 entries in Redis before upgrade to v4
+    legacy_key = f"{prefix}:l1_exact"
+    redis_client.hset(legacy_key, "stale-v3-entry", "{}")
+    redis_client.set(f"{prefix}:cache_schema_version", "v3")
+
+    cm = ScopedCacheManager(redis_client=redis_client, key_prefix=prefix)
+    assert redis_client.get(f"{prefix}:cache_schema_version") == "v4"
+    assert redis_client.exists(legacy_key) == 0
+
+    set_cache_manager(cm)
+    query = "What is the default value of work_mem in PostgreSQL 16?"
+    try:
+        # 1. Populate cache under RETRIEVAL_TRIM_TAIL=True
+        monkeypatch.setattr(settings, "RETRIEVAL_MODE", "hybrid")
+        monkeypatch.setattr(settings, "RETRIEVAL_TRIM_TAIL", True)
+        r_trim_1 = run_pipeline(
+            query=query, version="16", thread_id=f"{prefix}-t1", use_postgres_checkpointer=False, enable_cache=True, enable_memory=False
+        )
+        assert not r_trim_1.cache_hit and not r_trim_1.is_abstained
+
+        r_trim_2 = run_pipeline(
+            query=query, version="16", thread_id=f"{prefix}-t2", use_postgres_checkpointer=False, enable_cache=True, enable_memory=False
+        )
+        assert r_trim_2.cache_hit is True
+
+        # 2. Switch to RETRIEVAL_TRIM_TAIL=False: MUST NOT serve the cached trim=True answer
+        monkeypatch.setattr(settings, "RETRIEVAL_TRIM_TAIL", False)
+        r_notrim_1 = run_pipeline(
+            query=query, version="16", thread_id=f"{prefix}-nt1", use_postgres_checkpointer=False, enable_cache=True, enable_memory=False
+        )
+        assert r_notrim_1.cache_hit is False, "Cached RETRIEVAL_TRIM_TAIL=True answer leaked into RETRIEVAL_TRIM_TAIL=False!"
+        assert not r_notrim_1.is_abstained
+
+        r_notrim_2 = run_pipeline(
+            query=query, version="16", thread_id=f"{prefix}-nt2", use_postgres_checkpointer=False, enable_cache=True, enable_memory=False
+        )
+        assert r_notrim_2.cache_hit is True
     finally:
         set_cache_manager(None)
         keys = list(redis_client.scan_iter(match=f"{prefix}:*"))

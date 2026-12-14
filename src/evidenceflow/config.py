@@ -313,8 +313,8 @@ class Settings(BaseSettings):
         description="Legacy cosine similarity cutoff used when RETRIEVAL_MODE='dense'",
     )
     RETRIEVAL_TRIM_TAIL: bool = Field(
-        default=True,
-        description="Filter sub-threshold tail passages after Guardrail Check 2; set False to pass all RETRIEVAL_LIMIT passages",
+        default=False,
+        description="Filter sub-threshold tail passages after Guardrail Check 2; default False passes all RETRIEVAL_LIMIT passages",
     )
     ENABLE_STRUCTURED_FAST_PATH: bool = Field(
         default=False,

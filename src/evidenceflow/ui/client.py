@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import json
+import math
 import os
-from typing import Any, Dict, List, Optional
+import time
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 import uuid
 
 DEFAULT_API_URL = "http://127.0.0.1:8000"
+DEFAULT_VISITOR_COOLDOWN_SECONDS = 5.0
+DEFAULT_VISITOR_MAX_QUESTIONS_PER_HOUR = 20
+DEFAULT_VISITOR_MAX_QUERY_LENGTH = 500
 
 EXAMPLE_QUESTIONS: List[Dict[str, Optional[str]]] = [
     {
@@ -214,6 +219,103 @@ def fetch_health(api_url: str, *, timeout_seconds: float = 5.0) -> Dict[str, Any
         ) from None
 
 
+def get_visitor_limits() -> Dict[str, Any]:
+    """Reads per-visitor Streamlit session limits from env with safe defaults."""
+    def _float_env(name: str, default: float) -> float:
+        raw = os.getenv(name)
+        if raw is None or not raw.strip():
+            return default
+        try:
+            return max(0.0, float(raw.strip()))
+        except ValueError:
+            return default
+
+    def _int_env(name: str, default: int) -> int:
+        raw = os.getenv(name)
+        if raw is None or not raw.strip():
+            return default
+        try:
+            return max(1, int(raw.strip()))
+        except ValueError:
+            return default
+
+    return {
+        "cooldown_seconds": _float_env("DEMO_COOLDOWN_SECONDS", DEFAULT_VISITOR_COOLDOWN_SECONDS),
+        "max_per_hour": _int_env("DEMO_MAX_QUESTIONS_PER_HOUR", DEFAULT_VISITOR_MAX_QUESTIONS_PER_HOUR),
+        "max_query_length": _int_env("DEMO_MAX_QUERY_LENGTH", DEFAULT_VISITOR_MAX_QUERY_LENGTH),
+    }
+
+
+def prune_session_timestamps(
+    timestamps: List[float],
+    *,
+    now: Optional[float] = None,
+    window_seconds: float = 3600.0,
+) -> List[float]:
+    """Keeps only timestamps within the rolling hourly window."""
+    current_now = time.time() if now is None else float(now)
+    cutoff = current_now - float(window_seconds)
+    return [float(ts) for ts in (timestamps or []) if float(ts) > cutoff and float(ts) <= current_now + 1.0]
+
+
+def check_visitor_limits(
+    query: str,
+    timestamps: List[float],
+    *,
+    now: Optional[float] = None,
+    cooldown_seconds: Optional[float] = None,
+    max_per_hour: Optional[int] = None,
+    max_query_length: Optional[int] = None,
+) -> Tuple[bool, Optional[str], List[float]]:
+    """
+    Enforces per-visitor Streamlit guardrails before calling FastAPI:
+      1. Non-empty question and max character length limit.
+      2. Short cooldown between consecutive questions.
+      3. Maximum number of questions per browser session per hour.
+    Returns (allowed, friendly_message, pruned_timestamps).
+    """
+    current_now = time.time() if now is None else float(now)
+    limits = get_visitor_limits()
+    cooldown = float(limits["cooldown_seconds"] if cooldown_seconds is None else cooldown_seconds)
+    hourly_cap = int(limits["max_per_hour"] if max_per_hour is None else max_per_hour)
+    max_len = int(limits["max_query_length"] if max_query_length is None else max_query_length)
+
+    pruned = prune_session_timestamps(timestamps, now=current_now, window_seconds=3600.0)
+    clean_query = str(query or "").strip()
+
+    if not clean_query:
+        return False, "Please enter a PostgreSQL question before submitting.", pruned
+
+    if len(clean_query) > max_len:
+        return (
+            False,
+            f"Your question is too long ({len(clean_query)} characters). "
+            f"Please keep questions to {max_len} characters or fewer.",
+            pruned,
+        )
+
+    if cooldown > 0.0 and pruned:
+        elapsed = current_now - pruned[-1]
+        if elapsed < cooldown:
+            wait_s = max(1, math.ceil(cooldown - elapsed))
+            return (
+                False,
+                f"Please wait {wait_s}s before asking another question (short per-visitor cooldown).",
+                pruned,
+            )
+
+    if hourly_cap > 0 and len(pruned) >= hourly_cap:
+        wait_min = max(1, math.ceil((3600.0 - (current_now - pruned[0])) / 60.0))
+        return (
+            False,
+            f"Hourly session limit reached ({hourly_cap} questions per hour). "
+            f"Please wait about {wait_min} minute(s) before asking more questions.",
+            pruned,
+        )
+
+    return True, None, pruned
+
+
 def format_friendly_error(exc: Exception) -> str:
     """Translates API HTTP errors (429 rate-limit, 429 budget, 503 unavailable) into friendly UI copy."""
     if not isinstance(exc, ApiClientError):
@@ -230,7 +332,7 @@ def format_friendly_error(exc: Exception) -> str:
                 "New LLM generations are paused until the daily reset; cached answers remain available."
             )
         wait_hint = f" Please wait {exc.retry_after}s and try again." if exc.retry_after else " Please wait a moment and try again."
-        return f"Rate limit exceeded (HTTP 429).{wait_hint}"
+        return f"Rate limit exceeded — the shared API ceiling was reached (HTTP 429).{wait_hint}"
 
     if code == 503:
         return (

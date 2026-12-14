@@ -16,6 +16,7 @@ from evidenceflow.ui.client import (
     EXAMPLE_QUESTIONS,
     ApiClientError,
     build_query_payload,
+    check_visitor_limits,
     fetch_health,
     format_backup_mode_badge,
     format_cost_display,
@@ -188,6 +189,7 @@ def test_random_thread_id_per_session_and_server_side_api_key(monkeypatch):
 def test_demo_mode_hides_toggles_and_renders_backup_mode_and_friendly_errors(monkeypatch):
     monkeypatch.setenv("EVIDENCEFLOW_API_KEY", "super-secret-server-key-never-in-dom")
     monkeypatch.setenv("DEMO_MODE", "true")
+    monkeypatch.setenv("DEMO_COOLDOWN_SECONDS", "0")
 
     at = AppTest.from_file(str(APP_PATH)).run(timeout=30)
     assert not at.exception
@@ -254,7 +256,7 @@ def test_demo_mode_hides_toggles_and_renders_backup_mode_and_friendly_errors(mon
 
     # Verify friendly UI error rendering for 429 rate-limit, 429 budget, and 503 unavailable
     for err_obj, expected_text in [
-        (ApiClientError("HTTP 429", status_code=429, detail="Rate limit exceeded", retry_after="12"), "wait 12s"),
+        (ApiClientError("HTTP 429", status_code=429, detail="Rate limit exceeded", retry_after="12"), "shared API ceiling"),
         (ApiClientError("HTTP 429", status_code=429, detail="Daily LLM budget exceeded"), "spending budget reached"),
         (ApiClientError("HTTP 503", status_code=503, detail="Rate limiting service unavailable"), "temporarily unavailable"),
     ]:
@@ -262,3 +264,103 @@ def test_demo_mode_hides_toggles_and_renders_backup_mode_and_friendly_errors(mon
             submit_btn = next(b for b in at.button if "Run Query" in b.label)
             submit_btn.click().run(timeout=30)
         assert any(expected_text in el.value for el in at.error)
+
+
+def test_visitor_limits_cooldown_hourly_cap_and_length_unit():
+    now = 10_000.0
+
+    # Length limit
+    ok, msg, _ = check_visitor_limits("x" * 501, [], now=now, max_query_length=500)
+    assert ok is False
+    assert "500 characters" in (msg or "")
+
+    # Cooldown between consecutive questions
+    ok, msg, pruned = check_visitor_limits(
+        "What is shared_buffers?",
+        [now - 2.0],
+        now=now,
+        cooldown_seconds=5.0,
+        max_per_hour=20,
+    )
+    assert ok is False
+    assert "wait 3s" in (msg or "").lower()
+    assert len(pruned) == 1
+
+    # Expired timestamps (> 1 hour ago) are pruned and allowed
+    ok, msg, pruned = check_visitor_limits(
+        "What is shared_buffers?",
+        [now - 3700.0] * 25,
+        now=now,
+        cooldown_seconds=5.0,
+        max_per_hour=20,
+    )
+    assert ok is True
+    assert msg is None
+    assert pruned == []
+
+    # Hourly session limit enforced
+    recent = [now - 100.0 - i for i in range(20)]
+    ok, msg, _ = check_visitor_limits(
+        "What is shared_buffers?",
+        sorted(recent),
+        now=now,
+        cooldown_seconds=5.0,
+        max_per_hour=20,
+    )
+    assert ok is False
+    assert "20 questions per hour" in (msg or "")
+
+
+def test_streamlit_app_enforces_visitor_limits_before_calling_api(monkeypatch):
+    monkeypatch.setenv("EVIDENCEFLOW_API_KEY", "super-secret-server-key-never-in-dom")
+    monkeypatch.setenv("DEMO_MODE", "true")
+    monkeypatch.setenv("DEMO_COOLDOWN_SECONDS", "5")
+    monkeypatch.setenv("DEMO_MAX_QUESTIONS_PER_HOUR", "2")
+    monkeypatch.setenv("DEMO_MAX_QUERY_LENGTH", "80")
+
+    calls = []
+
+    def _mock_ok(**kwargs):
+        calls.append(kwargs["query"])
+        return {
+            "answer": "128MB [^pg16-runtime-config-resource-shared-buffers].",
+            "is_abstained": False,
+            "target_version": "16",
+            "l1_passed": True,
+            "thread_id": kwargs["thread_id"],
+            "latency_ms": 50.0,
+            "estimated_cost_usd": 0.0,
+            "citations": [],
+        }
+
+    at = AppTest.from_file(str(APP_PATH)).run(timeout=30)
+    assert not at.exception
+
+    # 1. Question exceeding length limit is blocked locally without calling API
+    at.text_area(key="question_input").set_value("a" * 85)
+    with patch("evidenceflow.ui.client.query_api", side_effect=_mock_ok):
+        next(b for b in at.button if "Run Query" in b.label).click().run(timeout=30)
+    assert len(calls) == 0
+    assert any("80 characters" in w.value for w in at.warning)
+
+    # 2. Valid short question goes through to API
+    at.text_area(key="question_input").set_value("What is shared_buffers?")
+    with patch("evidenceflow.ui.client.query_api", side_effect=_mock_ok):
+        next(b for b in at.button if "Run Query" in b.label).click().run(timeout=30)
+    assert len(calls) == 1
+
+    # 3. Immediate second click hits short cooldown and does NOT call API
+    with patch("evidenceflow.ui.client.query_api", side_effect=_mock_ok):
+        next(b for b in at.button if "Run Query" in b.label).click().run(timeout=30)
+    assert len(calls) == 1
+    assert any("cooldown" in w.value.lower() for w in at.warning)
+
+    # 4. Simulate 2 earlier questions within the hour (beyond cooldown) -> hourly limit blocks
+    import time as _time
+
+    now = _time.time()
+    at.session_state["visitor_query_timestamps"] = [now - 120.0, now - 60.0]
+    with patch("evidenceflow.ui.client.query_api", side_effect=_mock_ok):
+        next(b for b in at.button if "Run Query" in b.label).click().run(timeout=30)
+    assert len(calls) == 1
+    assert any("2 questions per hour" in w.value for w in at.warning)
