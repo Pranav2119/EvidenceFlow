@@ -3,6 +3,7 @@ services:
     image: postgres:16-alpine
     container_name: evidenceflow-postgres
     restart: unless-stopped
+    mem_limit: 768m
     environment:
       POSTGRES_USER: ${POSTGRES_USER:?Missing POSTGRES_USER - copy .env.example to .env and fill in required values}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Missing POSTGRES_PASSWORD - copy .env.example to .env and fill in required values}
@@ -23,6 +24,7 @@ services:
     image: qdrant/qdrant:v1.13.2
     container_name: evidenceflow-qdrant
     restart: unless-stopped
+    mem_limit: 1024m
     environment:
       QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:?Missing QDRANT_API_KEY - copy .env.example to .env and fill in required values}
     ports:
@@ -42,10 +44,14 @@ services:
     image: neo4j:5.26.0-community
     container_name: evidenceflow-neo4j
     restart: unless-stopped
+    mem_limit: 1536m
     environment:
       NEO4J_AUTH: ${NEO4J_USER:?Missing NEO4J_USER - copy .env.example to .env and fill in required values}/${NEO4J_PASSWORD:?Missing NEO4J_PASSWORD - copy .env.example to .env and fill in required values}
       NEO4J_PLUGINS: '["apoc"]'
       NEO4J_dbms_security_procedures_unrestricted: apoc.*
+      NEO4J_server_memory_heap_initial__size: ${NEO4J_HEAP_INITIAL:-512m}
+      NEO4J_server_memory_heap_max__size: ${NEO4J_HEAP_MAX:-512m}
+      NEO4J_server_memory_pagecache_size: ${NEO4J_PAGECACHE_SIZE:-256m}
     ports:
       - "127.0.0.1:7474:7474" # Neo4j Browser UI
       - "127.0.0.1:7687:7687" # Bolt Protocol
@@ -64,6 +70,7 @@ services:
     image: redis:7-alpine
     container_name: evidenceflow-redis
     restart: unless-stopped
+    mem_limit: 384m
     command:
       - redis-server
       - --appendonly
@@ -90,6 +97,7 @@ services:
     image: redis:7-alpine
     container_name: evidenceflow-redis-security
     restart: unless-stopped
+    mem_limit: 192m
     command:
       - redis-server
       - --appendonly
@@ -119,6 +127,8 @@ services:
     image: evidenceflow-app:latest
     container_name: evidenceflow-app
     restart: unless-stopped
+    cpus: ${APP_CPUS:-2.0}
+    mem_limit: 2560m
     env_file:
       - path: .env
         required: true
@@ -156,13 +166,15 @@ services:
       REDIS_SECURITY_PASSWORD: ${REDIS_SECURITY_PASSWORD:?Missing REDIS_SECURITY_PASSWORD - copy .env.example to .env and fill in required values}
       THREAD_OWNERSHIP_TTL_SECONDS: ${THREAD_OWNERSHIP_TTL_SECONDS:-604800}
       EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-fastembed}
-      FASTEMBED_THREADS: ${FASTEMBED_THREADS:-4}
+      FASTEMBED_THREADS: ${FASTEMBED_THREADS:-2}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
       API_KEY: ${API_KEY:-}
       API_KEYS_JSON: ${API_KEYS_JSON:-}
       API_RATE_LIMIT_REQUESTS: ${API_RATE_LIMIT_REQUESTS:-60}
       API_RATE_LIMIT_WINDOW_SECONDS: ${API_RATE_LIMIT_WINDOW_SECONDS:-60}
+      RETRIEVAL_TRIM_TAIL: ${RETRIEVAL_TRIM_TAIL:-false}
+      RERANKER_CANDIDATE_POOL: ${RERANKER_CANDIDATE_POOL:-6}
       APP_ENV: ${APP_ENV:-development}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       LOG_FORMAT: ${LOG_FORMAT:-json}
@@ -176,11 +188,106 @@ services:
     ports:
       - "127.0.0.1:8000:8000"
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3); assert r.status == 200"]
+      test: ["CMD", "python", "-c", "import urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=8); assert r.status == 200"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 600s
+    networks:
+      - evidenceflow-net
+
+  streamlit:
+    image: evidenceflow-app:latest
+    container_name: evidenceflow-streamlit
+    restart: unless-stopped
+    mem_limit: 512m
+    env_file:
+      - path: .env
+        required: true
+    depends_on:
+      app:
+        condition: service_healthy
+    command:
+      - streamlit
+      - run
+      - /app/src/evidenceflow/ui/streamlit_app.py
+      - --server.address=0.0.0.0
+      - --server.port=8501
+      - --server.headless=true
+    environment:
+      EVIDENCEFLOW_API_URL: http://app:8000
+      API_KEY: ${API_KEY:?Missing API_KEY - copy .env.example to .env and fill in required values}
+      DEMO_MODE: "true"
+      DEMO_COOLDOWN_SECONDS: ${DEMO_COOLDOWN_SECONDS:-5}
+      DEMO_MAX_QUESTIONS_PER_HOUR: ${DEMO_MAX_QUESTIONS_PER_HOUR:-20}
+      DEMO_MAX_QUERY_LENGTH: ${DEMO_MAX_QUERY_LENGTH:-500}
+    expose:
+      - "8501"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=3); assert r.status == 200"]
       interval: 10s
       timeout: 5s
       retries: 10
-      start_period: 600s
+      start_period: 30s
+    networks:
+      - evidenceflow-net
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: evidenceflow-caddy
+    restart: unless-stopped
+    mem_limit: 128m
+    depends_on:
+      streamlit:
+        condition: service_healthy
+    ports:
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      CADDY_SITE_ADDRESS: ${CADDY_SITE_ADDRESS:-localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:2019/config/ || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - evidenceflow-net
+
+  backup:
+    image: postgres:16-alpine
+    container_name: evidenceflow-backup
+    restart: unless-stopped
+    mem_limit: 128m
+    depends_on:
+      postgres:
+        condition: service_healthy
+      neo4j:
+        condition: service_healthy
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER:?Missing POSTGRES_USER - copy .env.example to .env and fill in required values}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Missing POSTGRES_PASSWORD - copy .env.example to .env and fill in required values}
+      POSTGRES_DB: ${POSTGRES_DB:?Missing POSTGRES_DB - copy .env.example to .env and fill in required values}
+      BACKUP_DIR: /backups
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-7}
+      BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-86400}
+    volumes:
+      - ./scripts/backup.sh:/usr/local/bin/backup.sh:ro
+      - neo4j_data:/neo4j_data:ro
+      - backup_data:/backups
+    entrypoint: ["/bin/sh", "/usr/local/bin/backup.sh"]
+    healthcheck:
+      test: ["CMD-SHELL", "test -d /backups/postgres && test -d /backups/neo4j"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     networks:
       - evidenceflow-net
 
@@ -195,6 +302,12 @@ volumes:
     name: evidenceflow_redis_data
   redis_security_data:
     name: evidenceflow_redis_security_data
+  caddy_data:
+    name: evidenceflow_caddy_data
+  caddy_config:
+    name: evidenceflow_caddy_config
+  backup_data:
+    name: evidenceflow_backup_data
 
 networks:
   evidenceflow-net:

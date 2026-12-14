@@ -241,6 +241,11 @@ jobs:
           query_json="$(curl -fsS -X POST http://127.0.0.1:8000/v1/query -H 'Content-Type: application/json' -H 'X-API-Key: ci-smoke-test-api-key-1234' -d '{"query":"What is the default value of shared_buffers in PostgreSQL 16?"}')"
           echo "POST /v1/query -> $query_json"
           echo "$query_json" | python3 -c "import json, sys; d=json.load(sys.stdin); assert d['is_abstained'] is False and '128' in d['answer'] and d['target_version'] == '16'"
+          caddy_health="$(curl -kfsS --resolve localhost:443:127.0.0.1 https://localhost:443/_stcore/health)"
+          echo "GET https://localhost:443/_stcore/health -> $caddy_health"
+          test "$caddy_health" = "ok"
+          caddy_metrics="$(curl -ks --resolve localhost:443:127.0.0.1 https://localhost:443/metrics)"
+          echo "$caddy_metrics" | python3 -c "import sys; body=sys.stdin.read(); assert 'evidenceflow_' not in body and '# HELP' not in body, 'FastAPI /metrics leaked through Caddy!'"
 
       - name: Dump Docker Compose logs on failure
         if: failure()
