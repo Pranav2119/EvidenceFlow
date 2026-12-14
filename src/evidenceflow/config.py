@@ -312,9 +312,17 @@ class Settings(BaseSettings):
         default=0.60,
         description="Legacy cosine similarity cutoff used when RETRIEVAL_MODE='dense'",
     )
+    RETRIEVAL_TRIM_TAIL: bool = Field(
+        default=False,
+        description="Filter sub-threshold tail passages after Guardrail Check 2; default False passes all RETRIEVAL_LIMIT passages",
+    )
     ENABLE_STRUCTURED_FAST_PATH: bool = Field(
         default=False,
         description="Feature flag enabling reviewed structured fact fast path for exact_fact and comparison intents",
+    )
+    DEMO_MODE: bool = Field(
+        default=False,
+        description="Enable public demo UI hardening (hides cache/memory toggles and keeps API keys strictly server-side)",
     )
 
     # --- MCP Transport & Authentication Settings ---

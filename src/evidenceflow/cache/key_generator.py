@@ -28,13 +28,14 @@ def generate_scope_key(
     retrieval_mode: str = "hybrid",
     score_threshold: float = 0.35,
     reranker_model: str = "Xenova/ms-marco-MiniLM-L-6-v2",
+    retrieval_trim_tail: bool = False,
 ) -> str:
     """
-    Computes a v3 HMAC-SHA256 key binding literal query text, version scope,
-    config/guardrail versions, and retrieval configuration (mode, threshold, reranker).
+    Computes a v4 HMAC-SHA256 key binding literal query text, version scope,
+    config/guardrail versions, and retrieval configuration (mode, threshold, reranker, trim_tail).
 
     Payload format:
-        SCOPE:v3|I:{intent}|V:{sorted_versions}|CFG:{config_version}|GD:{guardrail_version}|RM:{mode}|TH:{thresh}|RR:{reranker}|Q:{norm_q}
+        SCOPE:v4|I:{intent}|V:{sorted_versions}|CFG:{config_version}|GD:{guardrail_version}|RM:{mode}|TH:{thresh}|RR:{reranker}|TT:{0|1}|Q:{norm_q}
     """
     norm_q = normalize_query(query)
 
@@ -52,9 +53,10 @@ def generate_scope_key(
 
     clean_mode = str(retrieval_mode or "hybrid").strip().lower()
     clean_reranker = str(reranker_model or "none").strip()
+    trim_flag = 1 if retrieval_trim_tail else 0
     payload = (
-        f"SCOPE:v3|I:{intent}|V:{sorted_versions}|CFG:{config_version}|GD:{guardrail_version}"
-        f"|RM:{clean_mode}|TH:{float(score_threshold):.4f}|RR:{clean_reranker}|Q:{norm_q}"
+        f"SCOPE:v4|I:{intent}|V:{sorted_versions}|CFG:{config_version}|GD:{guardrail_version}"
+        f"|RM:{clean_mode}|TH:{float(score_threshold):.4f}|RR:{clean_reranker}|TT:{trim_flag}|Q:{norm_q}"
     )
 
     return hmac.new(
@@ -72,9 +74,10 @@ def generate_retrieval_key(
     retrieval_mode: str = "hybrid",
     score_threshold: float = 0.35,
     reranker_model: str = "Xenova/ms-marco-MiniLM-L-6-v2",
+    retrieval_trim_tail: bool = False,
 ) -> str:
     """
-    Computes a v3 HMAC-SHA256 key for Layer 3 Retrieval cache.
+    Computes a v4 HMAC-SHA256 key for Layer 3 Retrieval cache.
     Binds literal query text, version scope filter, top_k, and retrieval config.
     """
     norm_q = normalize_query(query)
@@ -87,9 +90,10 @@ def generate_retrieval_key(
 
     clean_mode = str(retrieval_mode or "hybrid").strip().lower()
     clean_reranker = str(reranker_model or "none").strip()
+    trim_flag = 1 if retrieval_trim_tail else 0
     payload = (
-        f"RETRIEVAL:v3|V:{sorted_versions}|K:{top_k}"
-        f"|RM:{clean_mode}|TH:{float(score_threshold):.4f}|RR:{clean_reranker}|Q:{norm_q}"
+        f"RETRIEVAL:v4|V:{sorted_versions}|K:{top_k}"
+        f"|RM:{clean_mode}|TH:{float(score_threshold):.4f}|RR:{clean_reranker}|TT:{trim_flag}|Q:{norm_q}"
     )
     return hmac.new(
         secret_salt.encode("utf-8"),

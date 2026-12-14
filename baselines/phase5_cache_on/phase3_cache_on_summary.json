@@ -1,6 +1,6 @@
 {
-  "date_utc": "2026-12-13T14:57:01.660230+00:00",
-  "git_commit": "00109da",
+  "date_utc": "2026-12-14T04:27:11.392926+00:00",
+  "git_commit": "e23f886",
   "model": "none (offline synthesizer)",
   "gemini_enabled": false,
   "total_questions": 40,
@@ -10,18 +10,18 @@
     "overall_accuracy_pct": 100.0,
     "value_accuracy_pct": 100.0,
     "cache_hits_count": 0,
-    "latency_median_ms": 187.7,
-    "latency_p95_ms": 1363.4
+    "latency_median_ms": 229.2,
+    "latency_p95_ms": 1072.9
   },
   "run2_warm": {
     "overall_accuracy_pct": 100.0,
     "value_accuracy_pct": 100.0,
     "cache_hits_count": 24,
     "cache_hit_rate_pct": 60.0,
-    "latency_median_ms": 57.0,
-    "latency_p95_ms": 771.8,
-    "cache_hit_latency_median_ms": 55.5,
-    "cache_hit_latency_p95_ms": 105.2
+    "latency_median_ms": 48.8,
+    "latency_p95_ms": 1195.3,
+    "cache_hit_latency_median_ms": 47.2,
+    "cache_hit_latency_p95_ms": 64.8
   },
   "cross_version_isolation": {
     "query": "What is the default value of vacuum_cost_limit?",

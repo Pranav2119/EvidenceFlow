@@ -421,10 +421,13 @@ def _retrieve_hybrid(state: EvidenceFlowState, limit: Optional[int] = None) -> D
         }
 
     effective_limit = (search_limit + 2) if is_comparative else search_limit
-    # Filter out low-confidence tail passages; RRF secondary ranks span lower [0.25+] scores than cross-encoder [0.35+]
-    tail_cutoff = 0.25 if reranker_skipped else active_threshold
-    qualified = [p for p in ranked if float(p.get("rerank_score", 0.0)) >= tail_cutoff]
-    top_passages = (qualified or ranked[:1])[:effective_limit]
+    if getattr(settings, "RETRIEVAL_TRIM_TAIL", False):
+        # Filter out low-confidence tail passages; RRF secondary ranks span lower [0.25+] scores than cross-encoder [0.35+]
+        tail_cutoff = 0.25 if reranker_skipped else active_threshold
+        qualified = [p for p in ranked if float(p.get("rerank_score", 0.0)) >= tail_cutoff]
+        top_passages = (qualified or ranked[:1])[:effective_limit]
+    else:
+        top_passages = ranked[:effective_limit]
     return {
         "retrieved_passages": top_passages,
         "is_abstained": False,

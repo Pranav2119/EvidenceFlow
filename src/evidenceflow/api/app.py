@@ -87,6 +87,8 @@ class QueryResponse(BaseModel):
     turn_id: Optional[str] = None
     latency_ms: float = 0.0
     estimated_cost_usd: Optional[float] = None
+    synthesis_mode: Optional[str] = None
+    circuit_breaker_open: bool = False
     citations: List[CitationResponse] = Field(default_factory=list)
 
 
@@ -534,6 +536,13 @@ def create_app(
             },
         )
 
+        aw_entry = next(
+            (a for a in reversed(audit_trail) if isinstance(a, dict) and a.get("node") == "answer_writer"),
+            {},
+        )
+        synth_mode = getattr(state, "synthesis_mode", None) or aw_entry.get("synthesis_mode")
+        cb_open = bool(aw_entry.get("circuit_breaker_open", False) or aw_entry.get("llm_status") == "circuit_open")
+
         citations = [
             CitationResponse(
                 chunk_id=c.chunk_id if hasattr(c, "chunk_id") else c["chunk_id"],
@@ -561,6 +570,8 @@ def create_app(
             turn_id=state.turn_id,
             latency_ms=elapsed_ms,
             estimated_cost_usd=req_cost,
+            synthesis_mode=synth_mode,
+            circuit_breaker_open=cb_open,
             citations=citations,
         )
 
