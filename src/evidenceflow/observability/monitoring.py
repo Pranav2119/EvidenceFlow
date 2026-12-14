@@ -206,6 +206,39 @@ class DailyLiveQueryCapTracker:
         return count
 
 
+class DailyGeminiCallCapExceededError(RuntimeError):
+    """Raised in demo mode when daily live Gemini API call count reaches DEMO_DAILY_GEMINI_CALL_CAP."""
+
+    def __init__(self, count: int, cap: int) -> None:
+        self.count = count
+        self.cap = cap
+        super().__init__(
+            f"Daily live Gemini API call cap reached ({count}/{cap}). Cached answers remain available."
+        )
+
+
+class DailyGeminiCallCapTracker(DailyLiveQueryCapTracker):
+    """
+    Tracks daily live Gemini API call count (including multi-node calls and retries) in redis-security
+    and enforces DEMO_DAILY_GEMINI_CALL_CAP while allowing cached responses to continue serving.
+    """
+
+    def __init__(
+        self,
+        *,
+        cap: int = 200,
+        redis_client: Optional[Any] = None,
+        prefix: str = "evidenceflow:demo_daily_gemini_calls",
+    ) -> None:
+        super().__init__(cap=cap, redis_client=redis_client, prefix=prefix)
+
+    def check_cap(self, day: Optional[str] = None) -> int:
+        count = self.get_count(day)
+        if self.cap > 0 and count >= self.cap:
+            raise DailyGeminiCallCapExceededError(count=count, cap=self.cap)
+        return count
+
+
 class AlertDispatcher:
     """
     Dispatches error and budget-cap alerts to a webhook URL and/or Sentry DSN.

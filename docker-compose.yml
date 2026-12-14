@@ -1,9 +1,16 @@
+x-default-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   postgres:
     image: postgres:16-alpine
     container_name: evidenceflow-postgres
     restart: unless-stopped
     mem_limit: 768m
+    logging: *default-logging
     environment:
       POSTGRES_USER: ${POSTGRES_USER:?Missing POSTGRES_USER - copy .env.example to .env and fill in required values}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Missing POSTGRES_PASSWORD - copy .env.example to .env and fill in required values}
@@ -25,6 +32,7 @@ services:
     container_name: evidenceflow-qdrant
     restart: unless-stopped
     mem_limit: 1024m
+    logging: *default-logging
     environment:
       QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:?Missing QDRANT_API_KEY - copy .env.example to .env and fill in required values}
     ports:
@@ -45,6 +53,7 @@ services:
     container_name: evidenceflow-neo4j
     restart: unless-stopped
     mem_limit: 1536m
+    logging: *default-logging
     environment:
       NEO4J_AUTH: ${NEO4J_USER:?Missing NEO4J_USER - copy .env.example to .env and fill in required values}/${NEO4J_PASSWORD:?Missing NEO4J_PASSWORD - copy .env.example to .env and fill in required values}
       NEO4J_PLUGINS: '["apoc"]'
@@ -71,6 +80,7 @@ services:
     container_name: evidenceflow-redis
     restart: unless-stopped
     mem_limit: 384m
+    logging: *default-logging
     command:
       - redis-server
       - --appendonly
@@ -98,6 +108,7 @@ services:
     container_name: evidenceflow-redis-security
     restart: unless-stopped
     mem_limit: 192m
+    logging: *default-logging
     command:
       - redis-server
       - --appendonly
@@ -129,6 +140,7 @@ services:
     restart: unless-stopped
     cpus: ${APP_CPUS:-2.0}
     mem_limit: 2560m
+    logging: *default-logging
     env_file:
       - path: .env
         required: true
@@ -177,6 +189,7 @@ services:
       RERANKER_CANDIDATE_POOL: ${RERANKER_CANDIDATE_POOL:-6}
       DEMO_MODE: ${DEMO_MODE:-true}
       DEMO_DAILY_QUERY_CAP: ${DEMO_DAILY_QUERY_CAP:-150}
+      DEMO_DAILY_GEMINI_CALL_CAP: ${DEMO_DAILY_GEMINI_CALL_CAP:-200}
       APP_ENV: ${APP_ENV:-development}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       LOG_FORMAT: ${LOG_FORMAT:-json}
@@ -198,11 +211,31 @@ services:
     networks:
       - evidenceflow-net
 
+  prewarm:
+    image: evidenceflow-app:latest
+    container_name: evidenceflow-prewarm
+    restart: "no"
+    mem_limit: 128m
+    logging: *default-logging
+    env_file:
+      - path: .env
+        required: true
+    depends_on:
+      app:
+        condition: service_healthy
+    command: ["python", "-m", "evidenceflow.prewarm"]
+    environment:
+      EVIDENCEFLOW_API_URL: http://app:8000
+      API_KEY: ${API_KEY:?Missing API_KEY - copy .env.example to .env and fill in required values}
+    networks:
+      - evidenceflow-net
+
   streamlit:
     image: evidenceflow-app:latest
     container_name: evidenceflow-streamlit
     restart: unless-stopped
     mem_limit: 512m
+    logging: *default-logging
     env_file:
       - path: .env
         required: true
@@ -239,6 +272,7 @@ services:
     container_name: evidenceflow-caddy
     restart: unless-stopped
     mem_limit: 128m
+    logging: *default-logging
     depends_on:
       streamlit:
         condition: service_healthy
@@ -266,6 +300,7 @@ services:
     container_name: evidenceflow-backup
     restart: unless-stopped
     mem_limit: 512m
+    logging: *default-logging
     depends_on:
       postgres:
         condition: service_healthy

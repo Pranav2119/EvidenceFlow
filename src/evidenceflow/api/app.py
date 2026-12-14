@@ -37,6 +37,8 @@ from evidenceflow.observability.monitoring import (
     AlertDispatcher,
     DailyBudgetExceededError,
     DailyBudgetTracker,
+    DailyGeminiCallCapExceededError,
+    DailyGeminiCallCapTracker,
     DailyLiveQueryCapExceededError,
     DailyLiveQueryCapTracker,
     ObservabilityRegistry,
@@ -58,6 +60,19 @@ class QueryRequest(BaseModel):
     @field_validator("query")
     @classmethod
     def _validate_non_blank_query(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("Query must not be empty or whitespace-only.")
+        return stripped
+
+
+class CacheProbeRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=2000, description="User technical question to probe in cache")
+    version: Optional[str] = Field(default=None, description="Optional PostgreSQL version scope (14, 15, 16)")
+
+    @field_validator("query")
+    @classmethod
+    def _validate_non_blank_probe_query(cls, value: str) -> str:
         stripped = value.strip()
         if not stripped:
             raise ValueError("Query must not be empty or whitespace-only.")
@@ -266,6 +281,7 @@ def create_app(
     thread_store: Optional[ThreadOwnershipStore] = None,
     budget_tracker: Optional[DailyBudgetTracker] = None,
     demo_query_cap_tracker: Optional[DailyLiveQueryCapTracker] = None,
+    demo_gemini_call_cap_tracker: Optional[DailyGeminiCallCapTracker] = None,
     cache_hit_probe: Optional[Callable[[str, Optional[str]], bool]] = None,
     alert_dispatcher: Optional[AlertDispatcher] = None,
     metrics_registry: Optional[ObservabilityRegistry] = None,
@@ -295,6 +311,9 @@ def create_app(
     _thread_holder: Dict[str, Optional[ThreadOwnershipStore]] = {"instance": thread_store}
     _budget_holder: Dict[str, Optional[DailyBudgetTracker]] = {"instance": budget_tracker}
     _demo_cap_holder: Dict[str, Optional[DailyLiveQueryCapTracker]] = {"instance": demo_query_cap_tracker}
+    _demo_gemini_cap_holder: Dict[str, Optional[DailyGeminiCallCapTracker]] = {
+        "instance": demo_gemini_call_cap_tracker
+    }
     _alert_holder: Dict[str, Optional[AlertDispatcher]] = {"instance": alert_dispatcher}
     _metrics_reg = metrics_registry or ObservabilityRegistry()
     run_fn = pipeline_runner or run_pipeline
@@ -340,6 +359,22 @@ def create_app(
             sec_client = create_redis_client(sec_url, require_redis=False)
         _demo_cap_holder["instance"] = DailyLiveQueryCapTracker(cap=cap, redis_client=sec_client)
         return _demo_cap_holder["instance"]
+
+    def _get_demo_gemini_cap_tracker() -> Optional[DailyGeminiCallCapTracker]:
+        if _demo_gemini_cap_holder["instance"] is not None:
+            return _demo_gemini_cap_holder["instance"]
+        cfg = cfg_fn()
+        if not bool(getattr(cfg, "DEMO_MODE", False)):
+            return None
+        cap = int(getattr(cfg, "DEMO_DAILY_GEMINI_CALL_CAP", 200) or 0)
+        if cap <= 0:
+            return None
+        sec_client = None
+        if getattr(cfg, "REDIS_ENABLED", True):
+            sec_url = getattr(cfg, "REDIS_SECURITY_URL", None) or getattr(cfg, "REDIS_URL", None)
+            sec_client = create_redis_client(sec_url, require_redis=False)
+        _demo_gemini_cap_holder["instance"] = DailyGeminiCallCapTracker(cap=cap, redis_client=sec_client)
+        return _demo_gemini_cap_holder["instance"]
 
     def _current_pricing() -> PricingSchedule:
         cfg = cfg_fn()
@@ -512,41 +547,65 @@ def create_app(
         thread_id = (payload.thread_id or "").strip() or f"api-{principal.user_id}-{uuid.uuid4().hex[:8]}"
         _get_thread_store().verify_or_bind(thread_id, principal.user_id)
 
+        is_cached_hit: Optional[bool] = None
+
+        def _check_cached_hit() -> bool:
+            nonlocal is_cached_hit
+            if is_cached_hit is None:
+                is_cached_hit = bool(payload.enable_cache) and bool(probe_cache_fn(payload.query, payload.version))
+            return is_cached_hit
+
         tracker = _get_budget_tracker()
         try:
             tracker.check_budget()
         except DailyBudgetExceededError as exc:
-            _metrics_reg.record_non_pipeline_request(
-                endpoint="/v1/query",
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                outcome="budget_exceeded",
-            )
-            alerter = _get_alerter()
-            if alerter.is_configured():
-                res = alerter.send_alert(
-                    event="budget_exceeded",
-                    severity="warning",
-                    message=str(exc),
-                    details={"spent_usd": exc.spent_usd, "limit_usd": exc.limit_usd, "user_id": principal.user_id},
+            if not _check_cached_hit():
+                _metrics_reg.record_non_pipeline_request(
+                    endpoint="/v1/query",
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    outcome="budget_exceeded",
                 )
-                if res.get("webhook_sent") or res.get("sentry_sent"):
-                    _metrics_reg.record_alert("budget_exceeded")
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=str(exc),
-            )
+                alerter = _get_alerter()
+                if alerter.is_configured():
+                    res = alerter.send_alert(
+                        event="budget_exceeded",
+                        severity="warning",
+                        message=str(exc),
+                        details={"spent_usd": exc.spent_usd, "limit_usd": exc.limit_usd, "user_id": principal.user_id},
+                    )
+                    if res.get("webhook_sent") or res.get("sentry_sent"):
+                        _metrics_reg.record_alert("budget_exceeded")
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail=str(exc),
+                )
 
         demo_cap = _get_demo_cap_tracker()
         if demo_cap is not None:
             try:
                 demo_cap.check_cap()
             except DailyLiveQueryCapExceededError as exc:
-                is_cached_hit = bool(payload.enable_cache) and probe_cache_fn(payload.query, payload.version)
-                if not is_cached_hit:
+                if not _check_cached_hit():
                     _metrics_reg.record_non_pipeline_request(
                         endpoint="/v1/query",
                         status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                         outcome="demo_daily_cap_exceeded",
+                    )
+                    raise HTTPException(
+                        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                        detail=str(exc),
+                    )
+
+        demo_gemini_cap = _get_demo_gemini_cap_tracker()
+        if demo_gemini_cap is not None:
+            try:
+                demo_gemini_cap.check_cap()
+            except DailyGeminiCallCapExceededError as exc:
+                if not _check_cached_hit():
+                    _metrics_reg.record_non_pipeline_request(
+                        endpoint="/v1/query",
+                        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                        outcome="demo_gemini_call_cap_exceeded",
                     )
                     raise HTTPException(
                         status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -606,10 +665,17 @@ def create_app(
         synth_mode = getattr(state, "synthesis_mode", None) or aw_entry.get("synthesis_mode")
         cb_open = bool(aw_entry.get("circuit_breaker_open", False) or aw_entry.get("llm_status") == "circuit_open")
 
-        if demo_cap is not None and not cache_hit:
-            used_live_llm = int(obs.get("total_model_calls") or 0) > 0 or str(synth_mode or "").lower() == "llm"
-            if used_live_llm:
+        if not cache_hit:
+            gemini_calls_made = sum(
+                max(1, int(step.get("gemini_attempts") or (1 + int(step.get("retry_count") or 0))))
+                for step in audit_trail
+                if isinstance(step, dict) and step.get("usage_source") in {"provider", "unknown"}
+            )
+            used_live_llm = gemini_calls_made > 0 or str(synth_mode or "").lower() == "llm"
+            if demo_cap is not None and used_live_llm:
                 demo_cap.increment()
+            if demo_gemini_cap is not None and used_live_llm:
+                demo_gemini_cap.increment(max(1, gemini_calls_made))
 
         citations = [
             CitationResponse(
@@ -642,6 +708,13 @@ def create_app(
             circuit_breaker_open=cb_open,
             citations=citations,
         )
+
+    @app.post("/v1/cache/probe")
+    def cache_probe(
+        payload: CacheProbeRequest,
+        _principal: APIPrincipal = Depends(_authenticate_and_rate_limit),
+    ) -> Dict[str, bool]:
+        return {"cached": bool(probe_cache_fn(payload.query, payload.version))}
 
     @app.get("/v1/cache/stats")
     def cache_stats(

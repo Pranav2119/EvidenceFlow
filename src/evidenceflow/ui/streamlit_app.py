@@ -211,21 +211,36 @@ def main() -> None:
                 None if st.session_state["version_choice"] == "Auto-detect" else st.session_state["version_choice"]
             )
             effective_key = api_key_override.strip() or get_server_api_key()
+            progress_box = st.empty()
+            slow_note_box = st.empty()
+
+            def _on_progress_status(message: str, is_slow_note: bool) -> None:
+                if is_slow_note:
+                    slow_note_box.info(message)
+                else:
+                    progress_box.info(message)
+
             with st.spinner("Querying /v1/query..."):
                 try:
-                    response = ui_client.query_api(
-                        api_url=api_url,
-                        api_key=effective_key,
-                        query=query_text,
-                        version=selected_version,
-                        thread_id=thread_id,
-                        enable_cache=enable_cache,
-                        enable_memory=enable_memory,
+                    response = ui_client.run_query_with_progress(
+                        lambda: ui_client.query_api(
+                            api_url=api_url,
+                            api_key=effective_key,
+                            query=query_text,
+                            version=selected_version,
+                            thread_id=thread_id,
+                            enable_cache=enable_cache,
+                            enable_memory=enable_memory,
+                        ),
+                        on_status=_on_progress_status,
                     )
                     st.session_state["last_result"] = response
                     st.session_state["last_error"] = None
                 except (ApiClientError, ValueError) as exc:
                     st.session_state["last_error"] = format_friendly_error(exc)
+                finally:
+                    progress_box.empty()
+                    slow_note_box.empty()
 
     if st.session_state.get("last_limit_notice"):
         st.warning(st.session_state["last_limit_notice"])

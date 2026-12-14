@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import math
 import os
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 import uuid
@@ -15,6 +16,13 @@ DEFAULT_API_URL = "http://127.0.0.1:8000"
 DEFAULT_VISITOR_COOLDOWN_SECONDS = 5.0
 DEFAULT_VISITOR_MAX_QUESTIONS_PER_HOUR = 20
 DEFAULT_VISITOR_MAX_QUERY_LENGTH = 500
+SLOW_QUERY_NOTICE_SECONDS = 5.0
+PROGRESS_RUNNING_MESSAGE = "Searching PostgreSQL documentation, synthesizing an answer, and verifying citations..."
+SLOW_QUERY_NOTICE_MESSAGE = (
+    "Still working — first-time questions can take up to about 10 seconds "
+    "while running retrieval, Gemini synthesis, and verification. "
+    "Example buttons above answer instantly once cached."
+)
 
 EXAMPLE_QUESTIONS: List[Dict[str, Optional[str]]] = [
     {
@@ -326,6 +334,11 @@ def format_friendly_error(exc: Exception) -> str:
     low = detail.lower()
 
     if code == 429:
+        if "gemini api call cap" in low or "gemini call cap" in low:
+            return (
+                "Daily live Gemini API call cap reached (HTTP 429). "
+                "New live Gemini generations are paused until tomorrow, but cached answers remain available."
+            )
         if "cached answers remain" in low or "daily live" in low or "query cap" in low:
             return (
                 "Daily live AI query cap reached (HTTP 429). "
@@ -418,3 +431,35 @@ def format_cost_display(estimated_cost_usd: Optional[float], *, cache_hit: bool 
     if estimated_cost_usd is None:
         return "$0.000000 (Offline)"
     return f"${float(estimated_cost_usd):.6f}"
+
+
+def run_query_with_progress(
+    query_fn: Callable[[], Dict[str, Any]],
+    *,
+    on_status: Optional[Callable[[str, bool], None]] = None,
+    slow_threshold_seconds: Optional[float] = None,
+    poll_interval_seconds: float = 0.2,
+    clock: Optional[Callable[[], float]] = None,
+    sleep_fn: Optional[Callable[[float], None]] = None,
+) -> Dict[str, Any]:
+    """Runs query_fn off the UI thread while emitting initial progress and a >5s slow-query note."""
+    now_fn = clock or time.monotonic
+    wait_fn = sleep_fn or time.sleep
+    threshold = float(SLOW_QUERY_NOTICE_SECONDS if slow_threshold_seconds is None else slow_threshold_seconds)
+    step_s = max(0.01, min(float(poll_interval_seconds), max(0.01, threshold / 4.0)))
+
+    started = now_fn()
+    if on_status is not None:
+        on_status(PROGRESS_RUNNING_MESSAGE, False)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        fut = pool.submit(query_fn)
+        slow_shown = False
+        while not fut.done():
+            elapsed = now_fn() - started
+            if not slow_shown and elapsed >= threshold:
+                slow_shown = True
+                if on_status is not None:
+                    on_status(SLOW_QUERY_NOTICE_MESSAGE, True)
+            wait_fn(step_s)
+        return fut.result()

@@ -29,6 +29,7 @@ def test_compose_oracle_memory_limits_restart_and_network_isolation():
         "redis",
         "redis-security",
         "app",
+        "prewarm",
         "streamlit",
         "caddy",
         "backup",
@@ -37,9 +38,19 @@ def test_compose_oracle_memory_limits_restart_and_network_isolation():
 
     total_mib = 0
     for name, svc in services.items():
-        assert svc.get("restart") == "unless-stopped", f"{name} missing restart policy"
+        if name == "prewarm":
+            assert svc.get("restart") == "no", "prewarm must be a one-shot service (restart: 'no')"
+        else:
+            assert svc.get("restart") == "unless-stopped", f"{name} missing restart policy"
         assert "mem_limit" in svc, f"{name} missing mem_limit"
         total_mib += _parse_mem_mib(svc["mem_limit"])
+
+        # Every service must have json-file log rotation configured (10m x 3)
+        logging_cfg = svc.get("logging") or {}
+        assert logging_cfg.get("driver") == "json-file", f"{name} missing json-file logging driver"
+        log_opts = logging_cfg.get("options") or {}
+        assert log_opts.get("max-size") == "10m", f"{name} missing max-size: 10m"
+        assert str(log_opts.get("max-file")) == "3", f"{name} missing max-file: 3"
 
     # Entire stack must stay strictly under 8 GB (8192 MiB)
     assert total_mib < 8192, f"Total mem_limit {total_mib} MiB exceeds 8 GB"
@@ -54,8 +65,12 @@ def test_compose_oracle_memory_limits_restart_and_network_isolation():
                 assert p.startswith("127.0.0.1:"), f"Service {name} exposes non-loopback port {p}"
 
     assert _parse_mem_mib(services["backup"]["mem_limit"]) == 512
+    assert _parse_mem_mib(services["prewarm"]["mem_limit"]) == 128
+    assert services["prewarm"]["depends_on"]["app"]["condition"] == "service_healthy"
+    assert services["prewarm"]["command"] == ["python", "-m", "evidenceflow.prewarm"]
     assert services["caddy"]["environment"]["DOMAIN"].startswith("${DOMAIN")
     assert "${DEMO_DAILY_QUERY_CAP" in services["app"]["environment"]["DEMO_DAILY_QUERY_CAP"]
+    assert "${DEMO_DAILY_GEMINI_CALL_CAP" in services["app"]["environment"]["DEMO_DAILY_GEMINI_CALL_CAP"]
 
     # Neo4j explicit heap and pagecache
     neo_env = services["neo4j"]["environment"]
@@ -74,6 +89,8 @@ def test_compose_oracle_memory_limits_restart_and_network_isolation():
 def test_caddyfile_backup_script_and_oracle_docs_exist():
     caddyfile = (ROOT / "Caddyfile").read_text(encoding="utf-8")
     assert "{$DOMAIN:localhost}" in caddyfile
+    assert "request_body" in caddyfile
+    assert "max_size" in caddyfile
     assert "reverse_proxy streamlit:8501" in caddyfile
     assert "disable_redirects" not in caddyfile
     assert "app:8000" not in caddyfile
@@ -125,3 +142,4 @@ def test_production_env_defaults_log_query_text_off_and_refuses_placeholders():
     )
     assert prod.should_log_query_text() is False
     assert prod.DEMO_DAILY_QUERY_CAP == 150
+    assert prod.DEMO_DAILY_GEMINI_CALL_CAP == 200

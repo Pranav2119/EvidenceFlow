@@ -329,6 +329,11 @@ class Settings(BaseSettings):
         ge=0,
         description="Daily cap on live Gemini queries when DEMO_MODE=true (0 disables); cached answers remain available after cap",
     )
+    DEMO_DAILY_GEMINI_CALL_CAP: int = Field(
+        default=200,
+        ge=0,
+        description="Daily cap on live Gemini API calls (including multi-node calls and retries) when DEMO_MODE=true (0 disables); cached answers remain available after cap",
+    )
 
     # --- MCP Transport & Authentication Settings ---
     MCP_TRANSPORT: str = Field(

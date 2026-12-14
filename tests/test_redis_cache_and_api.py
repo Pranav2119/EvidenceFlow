@@ -789,3 +789,154 @@ def test_demo_daily_query_cap_counts_live_gemini_in_redis_security_and_serves_ca
         keys = list(sec_redis.scan_iter(match=f"{cap_prefix}*"))
         if keys:
             sec_redis.delete(*keys)
+
+
+def test_demo_daily_gemini_call_cap_counts_multinode_and_retries_and_serves_cached_after_cap():
+    """DailyGeminiCallCapTracker counts Gemini calls/retries in redis-security and keeps serving cached hits."""
+    from evidenceflow.observability.monitoring import DailyGeminiCallCapTracker, DailyLiveQueryCapTracker
+
+    settings = get_settings()
+    sec_url = getattr(settings, "REDIS_SECURITY_URL", None) or settings.REDIS_URL
+    sec_redis = create_redis_client(sec_url, require_redis=True)
+    cap_prefix = f"evidenceflow:test:geminicap:{uuid.uuid4().hex[:8]}"
+    query_tracker = DailyLiveQueryCapTracker(cap=150, redis_client=sec_redis, prefix=f"{cap_prefix}:q")
+    call_tracker = DailyGeminiCallCapTracker(cap=3, redis_client=sec_redis, prefix=f"{cap_prefix}:calls")
+
+    fake_cfg = SimpleNamespace(
+        API_KEY="valid-secret-key-123456",
+        API_KEYS_JSON="",
+        APP_ENV="development",
+        REDIS_ENABLED=True,
+        DEMO_MODE=True,
+        DEMO_DAILY_QUERY_CAP=150,
+        DEMO_DAILY_GEMINI_CALL_CAP=3,
+        DAILY_LLM_BUDGET_USD=5.0,
+        GEMINI_MODEL="gemini-3.5-flash-lite",
+        GEMINI_INPUT_USD_PER_1M=0.30,
+        GEMINI_OUTPUT_USD_PER_1M=2.50,
+    )
+
+    cached_queries = {"What is shared_buffers?"}
+
+    def fake_pipeline(**kwargs):
+        q = kwargs["query"]
+        if kwargs.get("enable_cache") and q in cached_queries:
+            return EvidenceFlowState(
+                query=q,
+                target_version="16",
+                thread_id=kwargs["thread_id"],
+                turn_id="turn-cache",
+                draft_answer="128MB [^pg16-sb].",
+                cache_hit=True,
+                cached_layer="L1_EXACT",
+                l1_passed=True,
+                is_abstained=False,
+                audit_trail=[],
+            )
+        # Simulate a comparative query that runs contradiction (1 retry = 2 attempts) + answer_writer (1 attempt) = 3 calls
+        return EvidenceFlowState(
+            query=q,
+            target_version="16",
+            thread_id=kwargs["thread_id"],
+            turn_id="turn-live",
+            draft_answer="Live Gemini answer [^pg16-wm].",
+            cache_hit=False,
+            l1_passed=True,
+            is_abstained=False,
+            synthesis_mode="llm",
+            audit_trail=[
+                {
+                    "node": "contradiction_analyst",
+                    "usage_source": "provider",
+                    "retry_count": 1,
+                    "prompt_tokens": 50,
+                    "candidate_tokens": 10,
+                    "model": "gemini-3.5-flash-lite",
+                },
+                {
+                    "node": "answer_writer",
+                    "synthesis_mode": "llm",
+                    "usage_source": "provider",
+                    "gemini_attempts": 1,
+                    "prompt_tokens": 100,
+                    "candidate_tokens": 20,
+                    "model": "gemini-3.5-flash-lite",
+                },
+            ],
+        )
+
+    app = create_app(
+        rate_limiter=RedisRateLimiter(redis_client=None, limit=50, window_seconds=60),
+        pipeline_runner=fake_pipeline,
+        settings_provider=lambda: fake_cfg,
+        thread_store=ThreadOwnershipStore(redis_client=sec_redis, prefix=f"{cap_prefix}:threads"),
+        demo_query_cap_tracker=query_tracker,
+        demo_gemini_call_cap_tracker=call_tracker,
+        cache_hit_probe=lambda q, _v: q in cached_queries,
+    )
+    client = TestClient(app)
+    headers = {"X-API-Key": "valid-secret-key-123456"}
+
+    try:
+        # 1st live comparative query spends 2 + 1 = 3 Gemini calls, reaching call_tracker cap=3
+        r1 = client.post("/v1/query", json={"query": "Compare work_mem in 14 vs 16"}, headers=headers)
+        assert r1.status_code == 200
+        assert query_tracker.get_count() == 1
+        assert call_tracker.get_count() == 3
+
+        # 2nd uncached query is blocked at 429 by the Gemini call cap even though query cap (1/150) is not hit
+        r_capped = client.post("/v1/query", json={"query": "What is wal_level?"}, headers=headers)
+        assert r_capped.status_code == 429
+        assert "Gemini API call cap reached" in r_capped.json()["detail"]
+        assert "Cached answers remain available" in r_capped.json()["detail"]
+
+        # Cache probe reports cached=True for cached query and cached=False for uncached
+        p_hit = client.post("/v1/cache/probe", json={"query": "What is shared_buffers?"}, headers=headers)
+        assert p_hit.status_code == 200 and p_hit.json() == {"cached": True}
+        p_miss = client.post("/v1/cache/probe", json={"query": "What is wal_level?"}, headers=headers)
+        assert p_miss.status_code == 200 and p_miss.json() == {"cached": False}
+
+        # Cached query STILL succeeds with HTTP 200 and cache_hit=True after Gemini call cap is reached!
+        r_cached = client.post("/v1/query", json={"query": "What is shared_buffers?"}, headers=headers)
+        assert r_cached.status_code == 200
+        assert r_cached.json()["cache_hit"] is True
+        assert call_tracker.get_count() == 3
+    finally:
+        keys = list(sec_redis.scan_iter(match=f"{cap_prefix}*"))
+        if keys:
+            sec_redis.delete(*keys)
+
+
+def test_prewarm_checks_cache_before_querying_so_restarts_spend_zero_quota():
+    """Prewarm probes /v1/cache/probe first and skips /v1/query for already-cached answers."""
+    from evidenceflow.prewarm import run_prewarm
+
+    examples = [
+        {"label": "Cached Example", "query": "What is shared_buffers?", "version": "16"},
+        {"label": "Uncached Example", "query": "What is work_mem?", "version": "16"},
+    ]
+    cached_set = set()
+    calls = []
+
+    def fake_post(url: str, _api_key: str, payload: dict) -> dict:
+        calls.append((url, payload["query"]))
+        if url.endswith("/v1/cache/probe"):
+            return {"cached": payload["query"] in cached_set}
+        if url.endswith("/v1/query"):
+            cached_set.add(payload["query"])
+            return {"cache_hit": False, "is_abstained": False, "synthesis_mode": "llm"}
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    # 1st boot: neither is cached -> 2 probes + 2 /v1/query calls
+    first = run_prewarm(api_url="http://app:8000", api_key="test-key-12345678", examples=examples, post_json=fake_post)
+    assert first["warmed"] == 2
+    assert first["skipped_cached"] == 0
+    assert first["failed"] == 0
+
+    # 2nd boot (restart): both are cached -> 2 probes + 0 /v1/query calls!
+    calls.clear()
+    second = run_prewarm(api_url="http://app:8000", api_key="test-key-12345678", examples=examples, post_json=fake_post)
+    assert second["warmed"] == 0
+    assert second["skipped_cached"] == 2
+    assert second["failed"] == 0
+    assert all(url.endswith("/v1/cache/probe") for url, _ in calls)

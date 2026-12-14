@@ -14,6 +14,8 @@ from streamlit.testing.v1 import AppTest
 from evidenceflow.api.app import QueryResponse
 from evidenceflow.ui.client import (
     EXAMPLE_QUESTIONS,
+    PROGRESS_RUNNING_MESSAGE,
+    SLOW_QUERY_NOTICE_MESSAGE,
     ApiClientError,
     build_query_payload,
     check_visitor_limits,
@@ -25,6 +27,7 @@ from evidenceflow.ui.client import (
     format_verification_badge,
     generate_session_thread_id,
     query_api,
+    run_query_with_progress,
 )
 
 APP_PATH = Path(__file__).resolve().parents[1] / "src" / "evidenceflow" / "ui" / "streamlit_app.py"
@@ -259,6 +262,7 @@ def test_demo_mode_hides_toggles_and_renders_backup_mode_and_friendly_errors(mon
         (ApiClientError("HTTP 429", status_code=429, detail="Rate limit exceeded", retry_after="12"), "shared API ceiling"),
         (ApiClientError("HTTP 429", status_code=429, detail="Daily LLM budget exceeded"), "spending budget reached"),
         (ApiClientError("HTTP 429", status_code=429, detail="Daily live Gemini demo query cap reached (150/150). Cached answers remain available."), "cached answers remain available"),
+        (ApiClientError("HTTP 429", status_code=429, detail="Daily live Gemini API call cap reached (200/200). Cached answers remain available."), "Gemini API call cap reached"),
         (ApiClientError("HTTP 503", status_code=503, detail="Rate limiting service unavailable"), "temporarily unavailable"),
     ]:
         with patch("evidenceflow.ui.client.query_api", side_effect=err_obj):
@@ -366,3 +370,83 @@ def test_streamlit_app_enforces_visitor_limits_before_calling_api(monkeypatch):
         next(b for b in at.button if "Run Query" in b.label).click().run(timeout=30)
     assert len(calls) == 1
     assert any("2 questions per hour" in w.value for w in at.warning)
+
+
+def test_run_query_with_progress_emits_initial_and_slow_notes():
+    import time as _time
+
+    # Fast query (< threshold): emits only initial progress text
+    fast_events = []
+    res_fast = run_query_with_progress(
+        lambda: {"answer": "128MB"},
+        on_status=lambda msg, slow: fast_events.append((msg, slow)),
+        slow_threshold_seconds=5.0,
+    )
+    assert res_fast == {"answer": "128MB"}
+    assert fast_events == [(PROGRESS_RUNNING_MESSAGE, False)]
+
+    # Slow query (>= threshold): emits initial progress text, then 5s slow note
+    slow_events = []
+
+    def _slow_fn():
+        _time.sleep(0.12)
+        return {"answer": "slow-ok"}
+
+    res_slow = run_query_with_progress(
+        _slow_fn,
+        on_status=lambda msg, slow: slow_events.append((msg, slow)),
+        slow_threshold_seconds=0.04,
+        poll_interval_seconds=0.02,
+    )
+    assert res_slow == {"answer": "slow-ok"}
+    assert len(slow_events) == 2
+    assert slow_events[0] == (PROGRESS_RUNNING_MESSAGE, False)
+    assert slow_events[1][1] is True
+    assert "10 seconds" in slow_events[1][0]
+    assert "example buttons" in slow_events[1][0].lower()
+
+
+def test_streamlit_app_shows_waiting_messages_during_slow_query(monkeypatch):
+    import time as _time
+    from evidenceflow.ui import client as ui_client
+
+    monkeypatch.setenv("EVIDENCEFLOW_API_KEY", "super-secret-server-key-never-in-dom")
+    monkeypatch.setenv("DEMO_MODE", "true")
+    monkeypatch.setenv("DEMO_COOLDOWN_SECONDS", "0")
+    monkeypatch.setattr(ui_client, "SLOW_QUERY_NOTICE_SECONDS", 0.04)
+
+    observed_statuses = []
+    orig_helper = ui_client.run_query_with_progress
+
+    def _spy_helper(query_fn, *, on_status=None, **kwargs):
+        def _wrapped_status(msg, is_slow):
+            observed_statuses.append((msg, is_slow))
+            if on_status is not None:
+                on_status(msg, is_slow)
+
+        return orig_helper(query_fn, on_status=_wrapped_status, **kwargs)
+
+    def _slow_mock_query(**kwargs):
+        _time.sleep(0.14)
+        return {
+            "answer": "The default is 128MB [^pg16-runtime-config-resource-shared-buffers].",
+            "is_abstained": False,
+            "target_version": "16",
+            "l1_passed": True,
+            "thread_id": kwargs["thread_id"],
+            "latency_ms": 140.0,
+            "estimated_cost_usd": 0.0,
+            "synthesis_mode": "llm",
+            "citations": [],
+        }
+
+    at = AppTest.from_file(str(APP_PATH)).run(timeout=30)
+    monkeypatch.setattr(ui_client, "run_query_with_progress", _spy_helper)
+    with patch("evidenceflow.ui.client.query_api", side_effect=_slow_mock_query):
+        next(b for b in at.button if "Run Query" in b.label).click().run(timeout=30)
+
+    assert not at.exception
+    assert len(observed_statuses) == 2
+    assert observed_statuses[0] == (PROGRESS_RUNNING_MESSAGE, False)
+    assert observed_statuses[1] == (SLOW_QUERY_NOTICE_MESSAGE, True)
+    assert any("VERIFIED" in el.value for el in at.success)
