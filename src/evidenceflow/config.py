@@ -324,6 +324,11 @@ class Settings(BaseSettings):
         default=False,
         description="Enable public demo UI hardening (hides cache/memory toggles and keeps API keys strictly server-side)",
     )
+    DEMO_DAILY_QUERY_CAP: int = Field(
+        default=150,
+        ge=0,
+        description="Daily cap on live Gemini queries when DEMO_MODE=true (0 disables); cached answers remain available after cap",
+    )
 
     # --- MCP Transport & Authentication Settings ---
     MCP_TRANSPORT: str = Field(

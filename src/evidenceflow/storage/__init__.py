@@ -19,5 +19,6 @@ def get_qdrant_client() -> _QdrantClient:
         api_key=api_key,
         https=False,
         check_compatibility=False,
+        timeout=15.0,
     )
 

@@ -127,6 +127,85 @@ class DailyBudgetTracker:
         return spent
 
 
+class DailyLiveQueryCapExceededError(RuntimeError):
+    """Raised in demo mode when daily live Gemini query count reaches DEMO_DAILY_QUERY_CAP."""
+
+    def __init__(self, count: int, cap: int) -> None:
+        self.count = count
+        self.cap = cap
+        super().__init__(
+            f"Daily live Gemini demo query cap reached ({count}/{cap}). Cached answers remain available."
+        )
+
+
+class DailyLiveQueryCapTracker:
+    """
+    Tracks daily live Gemini query count in redis-security (with in-memory fallback)
+    and enforces DEMO_DAILY_QUERY_CAP while allowing cached responses to continue serving.
+    """
+
+    def __init__(
+        self,
+        *,
+        cap: int = 150,
+        redis_client: Optional[Any] = None,
+        prefix: str = "evidenceflow:demo_daily_queries",
+    ) -> None:
+        self.cap = max(0, int(cap))
+        self._redis = redis_client
+        self._prefix = prefix
+        self._lock = threading.RLock()
+        self._local_counts: Dict[str, int] = {}
+
+    def _key(self, day: Optional[str] = None) -> str:
+        return f"{self._prefix}:{day or _utc_day_key()}"
+
+    def get_count(self, day: Optional[str] = None) -> int:
+        day_str = day or _utc_day_key()
+        if self._redis is not None:
+            try:
+                raw = self._redis.get(self._key(day_str))
+                return int(raw) if raw is not None else 0
+            except Exception as exc:
+                logger.warning("Redis demo query cap read degraded (%s); using local tracker.", exc)
+        with self._lock:
+            return int(self._local_counts.get(day_str, 0))
+
+    def increment(self, amount: int = 1, day: Optional[str] = None) -> int:
+        delta = max(0, int(amount))
+        day_str = day or _utc_day_key()
+        if delta <= 0:
+            return self.get_count(day_str)
+
+        if self._redis is not None:
+            try:
+                rkey = self._key(day_str)
+                new_total = int(self._redis.incrby(rkey, delta))
+                if self._redis.ttl(rkey) < 0:
+                    self._redis.expire(rkey, 172800)  # 48h retention
+                with self._lock:
+                    self._local_counts[day_str] = new_total
+                return new_total
+            except Exception as exc:
+                logger.warning("Redis demo query cap increment degraded (%s); using local tracker.", exc)
+
+        with self._lock:
+            new_total = self._local_counts.get(day_str, 0) + delta
+            self._local_counts[day_str] = new_total
+            return new_total
+
+    def is_exceeded(self, day: Optional[str] = None) -> bool:
+        if self.cap <= 0:
+            return False
+        return self.get_count(day) >= self.cap
+
+    def check_cap(self, day: Optional[str] = None) -> int:
+        count = self.get_count(day)
+        if self.cap > 0 and count >= self.cap:
+            raise DailyLiveQueryCapExceededError(count=count, cap=self.cap)
+        return count
+
+
 class AlertDispatcher:
     """
     Dispatches error and budget-cap alerts to a webhook URL and/or Sentry DSN.

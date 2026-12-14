@@ -204,6 +204,59 @@ def bootstrap_dependencies(
     return summary
 
 
+def warmup_runtime_models(*, run_dummy_query: bool = True) -> Dict[str, Any]:
+    """
+    Warms up all three FastEmbed ONNX models (dense, sparse BM25, cross-encoder reranker)
+    and optionally runs one offline dummy query through the workflow so Uvicorn serves
+    /health 200 only after models and graph singletons are resident in memory.
+    """
+    from evidenceflow.storage.embeddings import get_embedding, get_sparse_embedding, rerank_passages
+
+    t0 = time.perf_counter()
+    emb = get_embedding("EvidenceFlow ONNX dense warmup")
+    sparse_idx, _sparse_vals = get_sparse_embedding("EvidenceFlow ONNX sparse warmup")
+    reranked = rerank_passages(
+        "Which setting controls sorting memory in PostgreSQL 16?",
+        [
+            {"chunk_id": "warmup-1", "content": "Parameter: work_mem (integer) sets memory for internal sort operations."},
+            {"chunk_id": "warmup-2", "content": "Parameter: shared_buffers (integer) sets shared memory buffers."},
+        ],
+    )
+
+    dummy_ok = False
+    if run_dummy_query:
+        from evidenceflow.graph.workflow import run_pipeline
+
+        settings = get_settings()
+        orig_key = settings.GEMINI_API_KEY
+        try:
+            # Force deterministic offline path during startup warm-up so zero live Gemini quota is spent
+            settings.GEMINI_API_KEY = ""
+            dummy_state = run_pipeline(
+                query="Which setting controls sorting memory before writing to temporary files in PostgreSQL 16?",
+                version="16",
+                thread_id="bootstrap-warmup",
+                use_postgres_checkpointer=False,
+                enable_memory=False,
+                enable_cache=False,
+            )
+            dummy_ok = not bool(getattr(dummy_state, "is_abstained", True))
+        finally:
+            settings.GEMINI_API_KEY = orig_key
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    info = {
+        "dense_dim": len(emb),
+        "sparse_nnz": len(sparse_idx),
+        "reranked_count": len(reranked),
+        "dummy_query_ran": bool(run_dummy_query),
+        "dummy_query_answered": dummy_ok,
+        "warmup_ms": elapsed_ms,
+    }
+    logger.info("Runtime ONNX warm-up complete: %s", info)
+    return info
+
+
 def main() -> None:
     configure_logging(
         level=os.getenv("LOG_LEVEL", "INFO"),
@@ -211,6 +264,7 @@ def main() -> None:
     )
     parser = argparse.ArgumentParser(description="Bootstrap EvidenceFlow dependencies and start API server.")
     parser.add_argument("--bootstrap-only", action="store_true", help="Run migrations/schema/indexing and exit")
+    parser.add_argument("--skip-warmup", action="store_true", help="Skip ONNX model and dummy-query warm-up before serving")
     parser.add_argument("--host", default=os.getenv("API_HOST", "0.0.0.0"), help="Uvicorn bind host")
     parser.add_argument("--port", type=int, default=int(os.getenv("API_PORT", "8000")), help="Uvicorn bind port")
     args = parser.parse_args()
@@ -219,18 +273,15 @@ def main() -> None:
     if args.bootstrap_only:
         return
 
+    if not args.skip_warmup:
+        warmup_runtime_models(run_dummy_query=True)
+
+    # Import and run Uvicorn in-process (no os.execvp) so warmed ONNX models stay resident before /health returns 200
+    import uvicorn
+    from evidenceflow.api.app import app
+
     logger.info("Starting Uvicorn on %s:%d...", args.host, args.port)
-    os.execvp(
-        "uvicorn",
-        [
-            "uvicorn",
-            "evidenceflow.api.app:app",
-            "--host",
-            str(args.host),
-            "--port",
-            str(args.port),
-        ],
-    )
+    uvicorn.run(app, host=str(args.host), port=int(args.port))
 
 
 if __name__ == "__main__":

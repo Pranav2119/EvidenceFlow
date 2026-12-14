@@ -130,3 +130,44 @@ def test_bootstrap_uses_precomputed_vectors_and_falls_back_on_mismatch(monkeypat
     assert count == 2
     assert len(upserted) == 2
     assert upserted[0].payload["chunk_id"] == "pg16-c1"
+
+
+def test_warmup_runtime_models_warms_three_onnx_models_and_runs_dummy_query(monkeypatch):
+    """Warmup loads dense, sparse, and cross-encoder models and runs one offline dummy query."""
+    called = {"dense": 0, "sparse": 0, "rerank": 0, "pipeline": 0, "gemini_during_dummy": None}
+
+    monkeypatch.setattr(
+        "evidenceflow.storage.embeddings.get_embedding",
+        lambda _t: called.__setitem__("dense", called["dense"] + 1) or [0.1] * 384,
+    )
+    monkeypatch.setattr(
+        "evidenceflow.storage.embeddings.get_sparse_embedding",
+        lambda _t: called.__setitem__("sparse", called["sparse"] + 1) or ([1, 2], [0.5, 0.5]),
+    )
+    monkeypatch.setattr(
+        "evidenceflow.storage.embeddings.rerank_passages",
+        lambda _q, passages: called.__setitem__("rerank", called["rerank"] + 1) or passages,
+    )
+
+    from evidenceflow.config import get_settings
+
+    s = get_settings()
+    monkeypatch.setattr(s, "GEMINI_API_KEY", "test-live-key")
+
+    def _fake_pipeline(**kwargs):
+        called["pipeline"] += 1
+        called["gemini_during_dummy"] = s.GEMINI_API_KEY
+        assert kwargs["enable_cache"] is False
+        assert kwargs["enable_memory"] is False
+        return SimpleNamespace(is_abstained=False)
+
+    monkeypatch.setattr("evidenceflow.graph.workflow.run_pipeline", _fake_pipeline)
+
+    info = bootstrap.warmup_runtime_models(run_dummy_query=True)
+    assert called == {"dense": 1, "sparse": 1, "rerank": 1, "pipeline": 1, "gemini_during_dummy": ""}
+    assert s.GEMINI_API_KEY == "test-live-key"
+    assert info["dense_dim"] == 384
+    assert info["sparse_nnz"] == 2
+    assert info["reranked_count"] == 2
+    assert info["dummy_query_ran"] is True
+    assert info["dummy_query_answered"] is True

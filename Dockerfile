@@ -15,7 +15,7 @@ RUN uv sync --frozen --no-dev --no-install-project
 
 # Pre-download FastEmbed dense, sparse BM25, and cross-encoder reranker ONNX models before copying src
 RUN mkdir -p /app/.cache/fastembed && \
-    /app/.venv/bin/python -c "from fastembed import TextEmbedding, SparseTextEmbedding; from fastembed.rerank.cross_encoder import TextCrossEncoder; TextEmbedding(model_name='BAAI/bge-small-en-v1.5'); SparseTextEmbedding(model_name='Qdrant/bm25'); TextCrossEncoder(model_name='Xenova/ms-marco-MiniLM-L-6-v2')"
+    HF_HUB_DISABLE_XET=1 /app/.venv/bin/python -c "from fastembed import TextEmbedding, SparseTextEmbedding; from fastembed.rerank.cross_encoder import TextCrossEncoder; TextEmbedding(model_name='BAAI/bge-small-en-v1.5'); SparseTextEmbedding(model_name='Qdrant/bm25'); TextCrossEncoder(model_name='Xenova/ms-marco-MiniLM-L-6-v2')"
 
 COPY src ./src
 RUN uv sync --frozen --no-dev

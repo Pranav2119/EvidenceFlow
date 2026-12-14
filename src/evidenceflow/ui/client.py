@@ -326,6 +326,11 @@ def format_friendly_error(exc: Exception) -> str:
     low = detail.lower()
 
     if code == 429:
+        if "cached answers remain" in low or "daily live" in low or "query cap" in low:
+            return (
+                "Daily live AI query cap reached (HTTP 429). "
+                "New live Gemini generations are paused until tomorrow, but cached answers remain available."
+            )
         if "budget" in low or "spend" in low or "usd" in low:
             return (
                 "Daily AI spending budget reached (HTTP 429). "

@@ -37,6 +37,8 @@ from evidenceflow.observability.monitoring import (
     AlertDispatcher,
     DailyBudgetExceededError,
     DailyBudgetTracker,
+    DailyLiveQueryCapExceededError,
+    DailyLiveQueryCapTracker,
     ObservabilityRegistry,
     get_model_pricing,
     set_global_alert_hook,
@@ -231,6 +233,30 @@ def _rate_limit_headers(res: RateLimitResult) -> Dict[str, str]:
     }
 
 
+def _default_cache_hit_probe(query: str, version: Optional[str]) -> bool:
+    """Checks deterministically (zero LLM calls) whether a query has a valid cached answer."""
+    from evidenceflow.cache.validator import validate_cache_hit
+    from evidenceflow.graph.nodes.cache_gatekeeper import get_cache_manager, get_corpus_database
+    from evidenceflow.graph.nodes.planner import extract_versions
+    from evidenceflow.guardrails.input_guardrail import evaluate_input_guardrails
+
+    passed, _code, _reason = evaluate_input_guardrails(query)
+    if not passed:
+        return False
+    target_ver, _ = extract_versions(query, version)
+    cm = get_cache_manager()
+    lookup = cm.lookup(query=query, target_versions=target_ver)
+    if not lookup.hit or not lookup.answer:
+        return False
+    is_valid, _reason, _stale = validate_cache_hit(
+        cached_citations=lookup.citations,
+        db=get_corpus_database(),
+        current_config_version=cm.default_config_version,
+        current_guardrail_version=cm.default_guardrail_version,
+    )
+    return bool(is_valid)
+
+
 def create_app(
     *,
     rate_limiter: Optional[RedisRateLimiter] = None,
@@ -239,6 +265,8 @@ def create_app(
     settings_provider: Optional[Callable[[], Any]] = None,
     thread_store: Optional[ThreadOwnershipStore] = None,
     budget_tracker: Optional[DailyBudgetTracker] = None,
+    demo_query_cap_tracker: Optional[DailyLiveQueryCapTracker] = None,
+    cache_hit_probe: Optional[Callable[[str, Optional[str]], bool]] = None,
     alert_dispatcher: Optional[AlertDispatcher] = None,
     metrics_registry: Optional[ObservabilityRegistry] = None,
 ) -> FastAPI:
@@ -266,10 +294,12 @@ def create_app(
     _limiter_holder: Dict[str, Optional[RedisRateLimiter]] = {"instance": rate_limiter}
     _thread_holder: Dict[str, Optional[ThreadOwnershipStore]] = {"instance": thread_store}
     _budget_holder: Dict[str, Optional[DailyBudgetTracker]] = {"instance": budget_tracker}
+    _demo_cap_holder: Dict[str, Optional[DailyLiveQueryCapTracker]] = {"instance": demo_query_cap_tracker}
     _alert_holder: Dict[str, Optional[AlertDispatcher]] = {"instance": alert_dispatcher}
     _metrics_reg = metrics_registry or ObservabilityRegistry()
     run_fn = pipeline_runner or run_pipeline
     health_fn = health_checker or default_health_check
+    probe_cache_fn = cache_hit_probe or _default_cache_hit_probe
 
     def _get_alerter() -> AlertDispatcher:
         if _alert_holder["instance"] is None:
@@ -294,6 +324,22 @@ def create_app(
             limit = float(getattr(cfg, "DAILY_LLM_BUDGET_USD", 5.0) or 0.0)
             _budget_holder["instance"] = DailyBudgetTracker(limit_usd=limit, redis_client=sec_client)
         return _budget_holder["instance"]
+
+    def _get_demo_cap_tracker() -> Optional[DailyLiveQueryCapTracker]:
+        if _demo_cap_holder["instance"] is not None:
+            return _demo_cap_holder["instance"]
+        cfg = cfg_fn()
+        if not bool(getattr(cfg, "DEMO_MODE", False)):
+            return None
+        cap = int(getattr(cfg, "DEMO_DAILY_QUERY_CAP", 150) or 0)
+        if cap <= 0:
+            return None
+        sec_client = None
+        if getattr(cfg, "REDIS_ENABLED", True):
+            sec_url = getattr(cfg, "REDIS_SECURITY_URL", None) or getattr(cfg, "REDIS_URL", None)
+            sec_client = create_redis_client(sec_url, require_redis=False)
+        _demo_cap_holder["instance"] = DailyLiveQueryCapTracker(cap=cap, redis_client=sec_client)
+        return _demo_cap_holder["instance"]
 
     def _current_pricing() -> PricingSchedule:
         cfg = cfg_fn()
@@ -490,6 +536,23 @@ def create_app(
                 detail=str(exc),
             )
 
+        demo_cap = _get_demo_cap_tracker()
+        if demo_cap is not None:
+            try:
+                demo_cap.check_cap()
+            except DailyLiveQueryCapExceededError as exc:
+                is_cached_hit = bool(payload.enable_cache) and probe_cache_fn(payload.query, payload.version)
+                if not is_cached_hit:
+                    _metrics_reg.record_non_pipeline_request(
+                        endpoint="/v1/query",
+                        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                        outcome="demo_daily_cap_exceeded",
+                    )
+                    raise HTTPException(
+                        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                        detail=str(exc),
+                    )
+
         state = run_fn(
             query=payload.query,
             version=payload.version,
@@ -542,6 +605,11 @@ def create_app(
         )
         synth_mode = getattr(state, "synthesis_mode", None) or aw_entry.get("synthesis_mode")
         cb_open = bool(aw_entry.get("circuit_breaker_open", False) or aw_entry.get("llm_status") == "circuit_open")
+
+        if demo_cap is not None and not cache_hit:
+            used_live_llm = int(obs.get("total_model_calls") or 0) > 0 or str(synth_mode or "").lower() == "llm"
+            if used_live_llm:
+                demo_cap.increment()
 
         citations = [
             CitationResponse(
