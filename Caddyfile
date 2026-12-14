@@ -1,3 +1,6 @@
 {$DOMAIN:localhost} {
+    request_body {
+        max_size 1MB
+    }
     reverse_proxy streamlit:8501
 }

@@ -223,8 +223,9 @@ jobs:
       - name: Start Docker Compose stack and wait for healthy /health
         shell: bash
         run: |
-          docker compose up -d --wait --wait-timeout 300
-          docker compose ps
+          docker compose up -d --wait --wait-timeout 300 postgres qdrant neo4j redis redis-security app streamlit caddy backup
+          docker compose up --exit-code-from prewarm prewarm
+          docker compose ps -a
           health_json="$(curl -fsS http://127.0.0.1:8000/health)"
           echo "GET /health -> $health_json"
           echo "$health_json" | python3 -c "import json, sys; d=json.load(sys.stdin); assert d['status']=='ok'; assert all(v=='ok' for v in d['checks'].values())"
