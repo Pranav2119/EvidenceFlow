@@ -2,7 +2,7 @@ name: EvidenceFlow AI - Nightly Live Gemini Canary
 
 on:
   schedule:
-    # Run once daily at 02:15 UTC against a small 14-case canary subset (< 15 Gemini calls)
+    # Run once daily at 02:15 UTC against a 17-case canary subset (<= 25 logical Gemini calls)
     - cron: "15 2 * * *"
   workflow_dispatch:
 
@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   nightly-gemini-canary:
-    name: Nightly Live Gemini Canary (14-Case Subset)
+    name: Nightly Live Gemini Canary (17-Case Subset)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -83,7 +83,7 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Require Gemini API key secret
         shell: bash
@@ -95,7 +95,7 @@ jobs:
           echo "GEMINI_API_KEY secret is configured."
 
       - name: Install Astral uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@v10
         with:
           version: "0.13.5"
 
@@ -110,7 +110,7 @@ jobs:
 
       - name: Restore embedding model cache
         id: fastembed-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ env.FASTEMBED_CACHE_PATH }}
           key: fastembed-${{ runner.os }}-${{ hashFiles('uv.lock', 'src/evidenceflow/storage/embeddings.py') }}
@@ -133,7 +133,7 @@ jobs:
 
       - name: Save embedding model cache
         if: steps.fastembed-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ env.FASTEMBED_CACHE_PATH }}
           key: ${{ steps.fastembed-cache.outputs.cache-primary-key }}
@@ -144,7 +144,7 @@ jobs:
       - name: Initialize Neo4j memory schema
         run: uv run --frozen python -m evidenceflow.memory.init_neo4j
 
-      - name: Run 14-case Live Gemini Canary Subset
+      - name: Run 17-case Live Gemini Canary Subset
         run: >-
           uv run --frozen python -m evidenceflow.eval.independent
           --dataset data/benchmarks/nightly_gemini_subset_10.json
@@ -158,21 +158,23 @@ jobs:
           r = json.load(open('${{ runner.temp }}/nightly-gemini-report.json'))
           m = r['metrics']
           print('=== Nightly Canary Summary ===')
+          print(f'Gemini model:           {m[\"gemini_model\"]}')
           print(f'Total cases:            {m[\"total_cases\"]}')
-          print(f'Gemini calls used:      {m[\"gemini_calls_used\"]} (budget: < 15)')
+          print(f'Logical Gemini calls:   {m[\"gemini_logical_calls_used\"]} (budget: <= 25)')
+          print(f'HTTP attempts (retries):{m[\"gemini_attempts_used\"]}')
           print(f'Fallback cases used:    {m[\"fallback_cases_count\"]} ({m[\"fallback_case_ids\"]})')
           print(f'Decision accuracy:      {m[\"decision_accuracy\"]*100:.1f}%')
           print(f'Unexpected answer rate: {m[\"unexpected_answer_rate\"]*100:.1f}%')
           print('Nightly Canary Metrics:', json.dumps(m, indent=2))
           assert m['fallback_cases_count'] == 0, f'Fallback used on cases: {m[\"fallback_case_ids\"]}'
-          assert m['gemini_calls_used'] < 15, f'Exceeded nightly Gemini call budget (<15): {m[\"gemini_calls_used\"]}'
+          assert m['gemini_logical_calls_used'] <= 25, f'Exceeded nightly logical Gemini call budget (<=25): {m[\"gemini_logical_calls_used\"]}'
           assert m['unexpected_answer_rate'] == 0.0, f'Unexpected answer on abstention case: {m}'
           assert m['decision_accuracy'] >= 0.80, f'Decision accuracy dropped below 80%: {m}'
           "
 
       - name: Upload Nightly Gemini Report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: nightly-gemini-${{ github.run_id }}
           path: ${{ runner.temp }}/nightly-gemini-report.json

@@ -220,7 +220,8 @@ def run_independent_suite(
 
         quota_exhausted = False
         unreliable_from_case: Optional[str] = None
-        total_gemini_calls_used = 0
+        total_gemini_logical_calls_used = 0
+        total_gemini_attempts_used = 0
         for idx, case in enumerate(cases, start=1):
             # Do not pass explicit version hint for version_missing cases so pipeline resolves default scope.
             ver = case.version_scope[-1] if (len(case.version_scope) == 1 and case.category != "version_missing") else None
@@ -236,7 +237,8 @@ def run_independent_suite(
                 )
 
             case_lats: List[float] = []
-            case_gemini_calls = 0
+            case_gemini_logical_calls = 0
+            case_gemini_attempts = 0
             case_used_fallback = False
             case_fallback_nodes: List[str] = []
             case_synth_mode: Optional[str] = None
@@ -261,13 +263,20 @@ def run_independent_suite(
                 case_lats.append(dur_ms)
 
                 audit = list(getattr(state, "audit_trail", []) or [])
-                rep_gemini_calls = sum(
+                rep_logical_calls = sum(
+                    1
+                    for s in audit
+                    if isinstance(s, dict) and s.get("usage_source") in {"provider", "unknown"}
+                )
+                rep_attempts = sum(
                     max(1, int(s.get("gemini_attempts") or (1 + int(s.get("retry_count") or 0))))
                     for s in audit
                     if isinstance(s, dict) and s.get("usage_source") in {"provider", "unknown"}
                 )
-                case_gemini_calls += rep_gemini_calls
-                total_gemini_calls_used += rep_gemini_calls
+                case_gemini_logical_calls += rep_logical_calls
+                case_gemini_attempts += rep_attempts
+                total_gemini_logical_calls_used += rep_logical_calls
+                total_gemini_attempts_used += rep_attempts
 
                 for s in audit:
                     if not isinstance(s, dict):
@@ -362,7 +371,9 @@ def run_independent_suite(
                 "synthesis_mode": case_synth_mode,
                 "used_fallback": case_used_fallback,
                 "fallback_nodes": case_fallback_nodes,
-                "gemini_calls_used": case_gemini_calls,
+                "gemini_calls_used": case_gemini_logical_calls,
+                "gemini_logical_calls_used": case_gemini_logical_calls,
+                "gemini_attempts_used": case_gemini_attempts,
                 "prompt_tokens": case_prompt_tokens,
                 "candidate_tokens": case_candidate_tokens,
                 "thinking_tokens": case_thinking_tokens,
@@ -413,6 +424,7 @@ def run_independent_suite(
         "dataset_version": meta["dataset_version"],
         "dataset_sha256": meta["dataset_sha256"],
         "gemini_mode": "ON" if gemini_enabled else "OFF",
+        "gemini_model": str(getattr(settings, "GEMINI_MODEL", "unknown")),
         "structured_fast_path": enable_structured_fast_path,
         "repeats": repeats,
         "warmup_discarded": not skip_warmup,
@@ -420,7 +432,10 @@ def run_independent_suite(
         "unreliable_from_case": unreliable_from_case,
         "metrics": {
             **summary,
-            "gemini_calls_used": total_gemini_calls_used,
+            "gemini_model": str(getattr(settings, "GEMINI_MODEL", "unknown")),
+            "gemini_calls_used": total_gemini_logical_calls_used,
+            "gemini_logical_calls_used": total_gemini_logical_calls_used,
+            "gemini_attempts_used": total_gemini_attempts_used,
             "fallback_cases_count": len(fallback_case_ids),
             "fallback_case_ids": fallback_case_ids,
             "retrieval_evaluated_cases": len(ret_eval),
@@ -537,7 +552,8 @@ def main() -> None:
     print(f"Required Claim Recall:  {m['required_claim_recall']*100:.1f}%")
     print(f"Qualifier Preservation: {m['qualifier_preservation']*100:.1f}%")
     print(f"Forbidden Violations:   {m['forbidden_claim_violations']}")
-    print(f"Gemini Calls Used:      {m['gemini_calls_used']}")
+    print(f"Gemini Model:           {m['gemini_model']}")
+    print(f"Gemini Logical Calls:   {m['gemini_logical_calls_used']} (HTTP attempts incl. retries: {m['gemini_attempts_used']})")
     print(f"Fallback Cases:         {m['fallback_cases_count']} ({m['fallback_case_ids']})")
     print(f"Latency p50/p95/p99:    {m['latency_p50_ms']} / {m['latency_p95_ms']} / {m['latency_p99_ms']} ms")
     if args.output:

@@ -462,23 +462,39 @@ def answer_writer_node(state: EvidenceFlowState) -> Dict[str, Any]:
                 )
             else:
                 if llm_res.circuit_open:
-                    logger.warning("AnswerWriter: Gemini circuit breaker OPEN, routing straight to deterministic fallback.")
+                    logger.warning("AnswerWriter: Gemini circuit breaker OPEN, applying demo/fallback policy.")
                 elif llm_res.error:
-                    logger.warning("Gemini generation API call failed (%s), falling back to deterministic synthesis.", llm_res.error)
-                draft_answer, fallback_code = deterministic_fallback_answer(query, target_version, passages, contradiction_details=contradiction_details)
+                    logger.warning("Gemini generation API call failed (%s), applying demo/fallback policy.", llm_res.error)
                 synthesis_mode = "fallback"
+                demo_mode = bool(getattr(settings, "DEMO_MODE", False))
+                demo_policy = str(getattr(settings, "DEMO_FALLBACK_POLICY", "abstain") or "abstain").strip().lower()
+                if demo_mode and demo_policy == "abstain":
+                    draft_answer = "Gemini is busy, please try an example question."
+                    is_abstained = True
+                    abstention_code = "GEMINI_BUSY"
+                    abstention_reason = "Gemini is busy, please try an example question."
+                else:
+                    draft_answer, fallback_code = deterministic_fallback_answer(query, target_version, passages, contradiction_details=contradiction_details)
+                    if fallback_code:
+                        is_abstained = True
+                        abstention_code = fallback_code
+                        abstention_reason = f"Deterministic fallback could not answer query ({fallback_code})."
+        except Exception as e:
+            logger.warning("Gemini generation API call failed (%s), applying demo/fallback policy.", e)
+            synthesis_mode = "fallback"
+            demo_mode = bool(getattr(settings, "DEMO_MODE", False))
+            demo_policy = str(getattr(settings, "DEMO_FALLBACK_POLICY", "abstain") or "abstain").strip().lower()
+            if demo_mode and demo_policy == "abstain":
+                draft_answer = "Gemini is busy, please try an example question."
+                is_abstained = True
+                abstention_code = "GEMINI_BUSY"
+                abstention_reason = "Gemini is busy, please try an example question."
+            else:
+                draft_answer, fallback_code = deterministic_fallback_answer(query, target_version, passages, contradiction_details=contradiction_details)
                 if fallback_code:
                     is_abstained = True
                     abstention_code = fallback_code
                     abstention_reason = f"Deterministic fallback could not answer query ({fallback_code})."
-        except Exception as e:
-            logger.warning("Gemini generation API call failed (%s), falling back to deterministic synthesis.", e)
-            draft_answer, fallback_code = deterministic_fallback_answer(query, target_version, passages, contradiction_details=contradiction_details)
-            synthesis_mode = "fallback"
-            if fallback_code:
-                is_abstained = True
-                abstention_code = fallback_code
-                abstention_reason = f"Deterministic fallback could not answer query ({fallback_code})."
     else:
         logger.info("No active Gemini API key configured. Using deterministic synthesis.")
         draft_answer, fallback_code = deterministic_fallback_answer(query, target_version, passages, contradiction_details=contradiction_details)

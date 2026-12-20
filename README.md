@@ -66,6 +66,34 @@ flowchart TB
 
 ---
 
+## Run It Yourself
+
+### Option A — Instant Replay Demo (No Docker, No Backend, No API Key)
+Browse real pre-recorded `/v1/query` responses captured from the running system (`docs/demo_replay.json`) with minimal dependencies (`requirements-replay.txt`):
+
+```bash
+pip install -r requirements-replay.txt
+streamlit run src/evidenceflow/ui/replay_app.py
+```
+
+### Option B — Full Live Demo Locally (One Command)
+Requires Docker Desktop (or Docker Engine) and [`uv`](https://docs.astral.sh/uv/). The script creates `.env` if missing (generating a local `API_KEY`), starts the Docker Compose stack, waits for `/health`, runs one-shot cache prewarm, and opens Streamlit at `http://127.0.0.1:8501`:
+
+```powershell
+# Windows PowerShell
+.\scripts\run_demo_local.ps1
+```
+
+```bash
+# macOS / Linux
+chmod +x scripts/run_demo_local.sh
+./scripts/run_demo_local.sh
+```
+
+> Add your optional `GEMINI_API_KEY` to `.env` for live Gemini synthesis. Leave it blank to run cleanly in deterministic offline fallback mode. In demo mode (`DEMO_MODE=true`), all Gemini calls in a single request share one **20-second deadline** (`DEMO_REQUEST_GEMINI_DEADLINE_SECONDS=20`) and default to `DEMO_FALLBACK_POLICY=abstain` (*"Gemini is busy, please try an example question."* with the Backup Mode badge).
+
+---
+
 ## Run with Docker
 
 You can run the full stack (`postgres`, `qdrant`, `neo4j`, `redis`, `redis-security`, and `app` exposing FastAPI on `:8000`) with one Docker Compose command. All backing stores bind to `127.0.0.1` only.

@@ -1,0 +1,3 @@
+# Minimal dependencies for the standalone EvidenceFlow AI Replay Demo
+# Deploy src/evidenceflow/ui/replay_app.py with zero backend, zero API keys, and zero heavy ML dependencies.
+streamlit>=1.40,<2

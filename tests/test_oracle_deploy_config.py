@@ -155,11 +155,15 @@ def test_phase10_env_example_docs_compose_and_nightly_contract():
     assert "DEMO_DAILY_GEMINI_CALL_CAP=200" in env_example
     assert "DEMO_LLM_TIMEOUT_SECONDS=20" in env_example
     assert "DEMO_LLM_MAX_RETRIES=1" in env_example
+    assert "DEMO_REQUEST_GEMINI_DEADLINE_SECONDS=20" in env_example
+    assert "DEMO_FALLBACK_POLICY=abstain" in env_example
 
     compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
     app_env = compose["services"]["app"]["environment"]
     assert "${DEMO_LLM_TIMEOUT_SECONDS" in app_env["DEMO_LLM_TIMEOUT_SECONDS"]
     assert "${DEMO_LLM_MAX_RETRIES" in app_env["DEMO_LLM_MAX_RETRIES"]
+    assert "${DEMO_REQUEST_GEMINI_DEADLINE_SECONDS" in app_env["DEMO_REQUEST_GEMINI_DEADLINE_SECONDS"]
+    assert "${DEMO_FALLBACK_POLICY" in app_env["DEMO_FALLBACK_POLICY"]
 
     known_lim = (ROOT / "docs" / "known-limitations.md").read_text(encoding="utf-8")
     assert "how many passages reach Gemini" in known_lim
@@ -170,10 +174,19 @@ def test_phase10_env_example_docs_compose_and_nightly_contract():
     assert "exit 1" in nightly_yml
     assert "has_key" not in nightly_yml
     assert "fallback_cases_count" in nightly_yml
-    assert "gemini_calls_used" in nightly_yml
-    assert "< 15" in nightly_yml
+    assert "gemini_logical_calls_used" in nightly_yml
+    assert "gemini_model" in nightly_yml
+    assert "<= 25" in nightly_yml
+    assert "actions/checkout@v7" in nightly_yml
+    assert "astral-sh/setup-uv@v10" in nightly_yml
+
+    ci_yml = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "actions/checkout@v7" in ci_yml
+    assert "actions/cache/restore@v6" in ci_yml
+    assert "actions/upload-artifact@v7" in ci_yml
+    assert "astral-sh/setup-uv@v10" in ci_yml
 
     nightly_data = json.loads((ROOT / "data" / "benchmarks" / "nightly_gemini_subset_10.json").read_text(encoding="utf-8"))
     ids = {c["id"] for c in nightly_data["cases"]}
-    assert {"d22", "d30", "d40", "d36"}.issubset(ids)
-    assert len(nightly_data["cases"]) == 14
+    assert {"d22", "d25", "ind_cv_011", "h19", "d30", "d40", "d36"}.issubset(ids)
+    assert len(nightly_data["cases"]) == 17

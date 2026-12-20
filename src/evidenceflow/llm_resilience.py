@@ -6,11 +6,13 @@ for Gemini generate_content calls across answer_writer, contradiction, and judge
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 import logging
 import threading
 import time
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
 import httpx
 
@@ -153,6 +155,69 @@ def reset_gemini_circuit_breaker() -> None:
     _shared_breaker.reset()
 
 
+class RequestDeadline:
+    """Shared wall-clock time budget across all Gemini calls in a single request."""
+
+    def __init__(self, timeout_seconds: float, *, clock: Optional[Callable[[], float]] = None) -> None:
+        self._clock = clock or time.monotonic
+        self.timeout_seconds = max(0.01, float(timeout_seconds))
+        self._started_at = self._clock()
+        self._deadline = self._started_at + self.timeout_seconds
+        self.exhausted = False
+
+    def remaining_seconds(self) -> float:
+        return max(0.0, self._deadline - self._clock())
+
+    def is_expired(self) -> bool:
+        if self.exhausted:
+            return True
+        if self._clock() >= self._deadline:
+            self.exhausted = True
+            return True
+        return False
+
+    def mark_exhausted(self) -> None:
+        self.exhausted = True
+
+
+_active_request_deadline: ContextVar[Optional[RequestDeadline]] = ContextVar(
+    "evidenceflow_gemini_request_deadline",
+    default=None,
+)
+
+
+def get_active_request_deadline() -> Optional[RequestDeadline]:
+    """Returns the active per-request Gemini deadline, if one is set."""
+    return _active_request_deadline.get()
+
+
+@contextmanager
+def request_gemini_deadline(
+    settings: Optional[Any] = None,
+    *,
+    timeout_seconds: Optional[float] = None,
+    clock: Optional[Callable[[], float]] = None,
+) -> Iterator[Optional[RequestDeadline]]:
+    """
+    Binds a single shared Gemini deadline for the duration of one request.
+    Automatically activates when DEMO_MODE=true unless timeout_seconds is passed explicitly.
+    """
+    eff_seconds: Optional[float] = timeout_seconds
+    if eff_seconds is None and settings is not None and bool(getattr(settings, "DEMO_MODE", False)):
+        eff_seconds = float(getattr(settings, "DEMO_REQUEST_GEMINI_DEADLINE_SECONDS", 20.0))
+
+    if eff_seconds is None or eff_seconds <= 0.0:
+        yield None
+        return
+
+    deadline = RequestDeadline(eff_seconds, clock=clock)
+    token = _active_request_deadline.set(deadline)
+    try:
+        yield deadline
+    finally:
+        _active_request_deadline.reset(token)
+
+
 def get_effective_llm_timeout(settings: Optional[Any]) -> float:
     """Returns DEMO_LLM_TIMEOUT_SECONDS in demo mode, else LLM_TIMEOUT_SECONDS."""
     if settings is not None and bool(getattr(settings, "DEMO_MODE", False)):
@@ -270,6 +335,18 @@ def invoke_gemini_with_resilience(
     if breaker is None:
         cb.configure(failure_threshold=cb_threshold, cooldown_seconds=cb_cooldown)
 
+    deadline = get_active_request_deadline()
+    if deadline is not None and deadline.is_expired():
+        logger.warning("Gemini shared request deadline exceeded; skipping API call.")
+        return LLMCallResult(
+            ok=False,
+            timed_out=True,
+            attempts=0,
+            retry_count=0,
+            error="REQUEST_DEADLINE_EXCEEDED",
+            circuit_state=cb.state,
+        )
+
     if not cb.allow_request():
         logger.warning("Gemini circuit breaker is OPEN; skipping API call and routing to fallback.")
         return LLMCallResult(
@@ -289,12 +366,28 @@ def invoke_gemini_with_resilience(
     timed_out = False
 
     for attempt in range(1, max_attempts + 1):
+        if deadline is not None and deadline.is_expired():
+            timed_out = True
+            if last_error is None:
+                last_error = TimeoutError("REQUEST_DEADLINE_EXCEEDED")
+            break
+        attempt_timeout = eff_timeout
+        if deadline is not None:
+            rem = deadline.remaining_seconds()
+            if rem <= 0.0:
+                deadline.mark_exhausted()
+                timed_out = True
+                if last_error is None:
+                    last_error = TimeoutError("REQUEST_DEADLINE_EXCEEDED")
+                break
+            attempt_timeout = min(eff_timeout, rem)
+
         attempts += 1
         t_start = time.perf_counter()
         try:
             response = _call_with_timeout(
                 lambda: client.models.generate_content(model=model, contents=contents),
-                timeout_seconds=eff_timeout,
+                timeout_seconds=attempt_timeout,
             )
             pure_api_latency_ms += (time.perf_counter() - t_start) * 1000.0
             cb.record_success()
@@ -312,8 +405,15 @@ def invoke_gemini_with_resilience(
             last_error = exc
             if isinstance(exc, (TimeoutError, FuturesTimeoutError, httpx.TimeoutException)):
                 timed_out = True
+            if deadline is not None and deadline.is_expired():
+                timed_out = True
+                break
             if attempt < max_attempts and _is_retryable_exception(exc):
                 delay_s = eff_backoff * (2 ** (attempt - 1))
+                if deadline is not None and deadline.remaining_seconds() <= delay_s + 0.05:
+                    deadline.mark_exhausted()
+                    timed_out = True
+                    break
                 if delay_s > 0:
                     t_sleep = time.perf_counter()
                     time.sleep(delay_s)
