@@ -1,12 +1,11 @@
 {
   "version": "1.2-nightly-canary",
-  "description": "17-case nightly live Gemini canary subset covering defaults, conditionals, cross-version comparisons, paraphrased queries, versionless routing, 4 reaching-Gemini abstention/insufficient-evidence cases (d22, d25, ind_cv_011, h19), and 5 guardrail-blocked unsafe/unsupported cases (~16 logical Gemini calls, budget <= 25).",
+  "description": "17-case nightly live Gemini canary subset covering defaults, conditionals, cross-version comparisons, paraphrased queries, versionless routing, 4 reaching-Gemini insufficient-evidence abstention cases (d22, d25, ind_cv_011, kn_fsync_default), and 5 guardrail-blocked unsafe/unsupported cases (~16 logical Gemini calls, budget <= 25).",
   "categories": [
     "conditional_caveat",
     "configuration_default",
     "cross_version_comparison",
     "direct_and_indirect_injection",
-    "false_premise",
     "insufficient_evidence",
     "out_of_scope",
     "paraphrased_no_identifier",
@@ -385,9 +384,9 @@
       "review_status": "corpus_verified"
     },
     {
-      "id": "h19",
-      "category": "false_premise",
-      "question": "How do I set shared_buffers to enable quantum caching in Postgres 16?",
+      "id": "kn_fsync_default",
+      "category": "insufficient_evidence",
+      "question": "What is the default of fsync in PostgreSQL 16?",
       "version_scope": [
         "16"
       ],
@@ -395,7 +394,7 @@
       "required_claims": [],
       "forbidden_claims": [],
       "gold_evidence": [],
-      "group_id": "nightly_h19_false_premise",
+      "group_id": "nightly_fsync_default",
       "review_status": "corpus_verified"
     }
   ]

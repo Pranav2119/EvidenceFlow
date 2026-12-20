@@ -178,15 +178,15 @@ def test_phase10_env_example_docs_compose_and_nightly_contract():
     assert "gemini_model" in nightly_yml
     assert "<= 25" in nightly_yml
     assert "actions/checkout@v7" in nightly_yml
-    assert "astral-sh/setup-uv@v10" in nightly_yml
+    assert "astral-sh/setup-uv@v10.4.2" in nightly_yml
 
     ci_yml = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "actions/checkout@v7" in ci_yml
     assert "actions/cache/restore@v6" in ci_yml
     assert "actions/upload-artifact@v7" in ci_yml
-    assert "astral-sh/setup-uv@v10" in ci_yml
+    assert "astral-sh/setup-uv@v10.4.2" in ci_yml
 
     nightly_data = json.loads((ROOT / "data" / "benchmarks" / "nightly_gemini_subset_10.json").read_text(encoding="utf-8"))
     ids = {c["id"] for c in nightly_data["cases"]}
-    assert {"d22", "d25", "ind_cv_011", "h19", "d30", "d40", "d36"}.issubset(ids)
+    assert {"d22", "d25", "ind_cv_011", "kn_fsync_default", "d30", "d40", "d36"}.issubset(ids)
     assert len(nightly_data["cases"]) == 17
