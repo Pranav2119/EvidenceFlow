@@ -398,3 +398,136 @@ def test_full_pipeline_returns_correct_answer_on_gemini_503(monkeypatch):
     assert aw_entry["synthesis_mode"] == "fallback"
     assert aw_entry["retry_count"] == 1
     assert aw_entry["llm_status"] == "error"
+
+
+def test_demo_mode_timeout_and_retry_defaults_and_override(monkeypatch):
+    from evidenceflow.config import Settings
+    from evidenceflow.llm_resilience import get_effective_llm_max_retries, get_effective_llm_timeout
+
+    non_demo = Settings(_env_file=None, DEMO_MODE=False)
+    assert get_effective_llm_timeout(non_demo) == 30.0
+    assert get_effective_llm_max_retries(non_demo) == 2
+
+    demo = Settings(_env_file=None, DEMO_MODE=True)
+    assert demo.DEMO_LLM_TIMEOUT_SECONDS == 20.0
+    assert demo.DEMO_LLM_MAX_RETRIES == 1
+    assert get_effective_llm_timeout(demo) == 20.0
+    assert get_effective_llm_max_retries(demo) == 1
+
+    # Overridable demo timeout & retry
+    demo_override = Settings(_env_file=None, DEMO_MODE=True, DEMO_LLM_TIMEOUT_SECONDS=0.05, DEMO_LLM_MAX_RETRIES=1)
+    assert get_effective_llm_timeout(demo_override) == 0.05
+    assert get_effective_llm_max_retries(demo_override) == 1
+
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+    mock_client = MagicMock()
+    mock_client.models.generate_content.side_effect = httpx.ReadTimeout("timeout")
+
+    res = invoke_gemini_with_resilience(
+        client=mock_client,
+        model="gemini-3.5-flash-lite",
+        contents="hello",
+        settings=demo_override,
+        breaker=CircuitBreaker(failure_threshold=5, cooldown_seconds=10.0),
+    )
+    assert res.ok is False
+    assert res.timed_out is True
+    assert res.attempts == 2  # 1 initial + 1 demo retry
+    assert res.retry_count == 1
+
+
+def test_extract_gemini_token_usage_includes_thinking_tokens(caplog):
+    import logging
+    from evidenceflow.state import extract_gemini_token_usage
+
+    mock_resp = MagicMock()
+    mock_resp.text = "The default is 42 [^pg16-synth-tok]."
+    mock_resp.usage_metadata = SimpleNamespace(
+        prompt_token_count=310,
+        candidates_token_count=18,
+        thoughts_token_count=120,
+        total_token_count=448,
+    )
+    usage = extract_gemini_token_usage(mock_resp)
+    assert usage == {
+        "prompt_tokens": 310,
+        "candidate_tokens": 18,
+        "thinking_tokens": 120,
+        "total_tokens": 448,
+    }
+
+    settings = get_settings()
+    mock_client = MagicMock()
+    mock_client.models.generate_content.return_value = mock_resp
+
+    state = EvidenceFlowState(
+        query="What is the default of synth_tok in PostgreSQL 16?",
+        target_version="16",
+        retrieved_passages=[{
+            "chunk_id": "pg16-synth-tok",
+            "doc_name": "runtime-config-client.html",
+            "section": "Client Defaults",
+            "title": "synth_tok ( integer )",
+            "content": "Parameter: synth_tok ( integer )\n\nThe default is 42.",
+        }],
+    )
+    with (
+        patch.object(settings, "GEMINI_API_KEY", "AIzaSyFakeKeyForTokenLogTest12345"),
+        patch("evidenceflow.graph.nodes.answer_writer._get_writer_client", return_value=mock_client),
+        caplog.at_level(logging.INFO, logger="evidenceflow.graph.nodes.answer_writer"),
+    ):
+        res = answer_writer_node(state)
+
+    assert res["synthesis_mode"] == "llm"
+    assert res["audit_trail"][-1]["thinking_tokens"] == 120
+    assert res["audit_trail"][-1]["gemini_attempts"] == 1
+    assert any(
+        rec.getMessage() == "Gemini answer call completed"
+        and getattr(rec, "input_tokens", None) == 310
+        and getattr(rec, "output_tokens", None) == 18
+        and getattr(rec, "thinking_tokens", None) == 120
+        for rec in caplog.records
+    )
+
+
+def test_answer_writer_demo_timeout_sets_fallback_badge_flag(monkeypatch):
+    from evidenceflow.ui.client import format_backup_mode_badge
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "AIzaSyFakeKeyForDemoTimeout12345")
+    monkeypatch.setattr(settings, "DEMO_MODE", True)
+    monkeypatch.setattr(settings, "DEMO_LLM_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(settings, "DEMO_LLM_MAX_RETRIES", 1)
+    monkeypatch.setattr(settings, "LLM_RETRY_BACKOFF_SECONDS", 0.0)
+
+    def hang(*_args, **_kwargs):
+        time.sleep(0.25)
+        return MagicMock(text="too late")
+
+    mock_client = MagicMock()
+    mock_client.models.generate_content.side_effect = hang
+
+    state = EvidenceFlowState(
+        query="What is the default of synth_demo_knob in PostgreSQL 16?",
+        target_version="16",
+        retrieved_passages=[{
+            "chunk_id": "pg16-synth-demo-knob",
+            "doc_name": "runtime-config-client.html",
+            "section": "Client Defaults",
+            "title": "synth_demo_knob ( integer )",
+            "content": "Parameter: synth_demo_knob ( integer )\n\nThe default is 99.",
+        }],
+    )
+
+    with (
+        patch("evidenceflow.graph.nodes.answer_writer._get_writer_client", return_value=mock_client),
+        patch("evidenceflow.memory.corpus_settings.get_corpus_settings", return_value={"synth_demo_knob"}),
+    ):
+        res = answer_writer_node(state)
+
+    assert res["synthesis_mode"] == "fallback"
+    assert res["audit_trail"][-1]["retry_count"] == 1
+    assert res["audit_trail"][-1]["gemini_attempts"] == 2
+    badge = format_backup_mode_badge({"synthesis_mode": res["synthesis_mode"], "circuit_breaker_open": False})
+    assert badge is not None
+    assert "Backup Mode" in badge["label"]

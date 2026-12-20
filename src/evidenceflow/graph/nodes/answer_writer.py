@@ -11,7 +11,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 import httpx
 from evidenceflow.config import get_settings
-from evidenceflow.llm_resilience import create_gemini_client, invoke_gemini_with_resilience
+from evidenceflow.llm_resilience import create_gemini_client, get_effective_llm_timeout, invoke_gemini_with_resilience
 from evidenceflow.state import EvidenceFlowState, Citation, extract_gemini_token_usage
 
 logger = logging.getLogger(__name__)
@@ -24,7 +24,7 @@ def _get_writer_client(api_key: str):
     global _gemini_writer_client
     if _gemini_writer_client is None:
         settings = get_settings()
-        timeout_s = float(getattr(settings, "LLM_TIMEOUT_SECONDS", 30.0))
+        timeout_s = get_effective_llm_timeout(settings)
         _gemini_writer_client = create_gemini_client(api_key=api_key, timeout_seconds=timeout_s)
     return _gemini_writer_client
 
@@ -448,6 +448,18 @@ def answer_writer_node(state: EvidenceFlowState) -> Dict[str, Any]:
 
                 # D3-13: Capture token metrics for ablation & benchmarking
                 token_usage = extract_gemini_token_usage(llm_res.response)
+                logger.info(
+                    "Gemini answer call completed",
+                    extra={
+                        "model": settings.GEMINI_MODEL,
+                        "input_tokens": token_usage.get("prompt_tokens"),
+                        "output_tokens": token_usage.get("candidate_tokens"),
+                        "thinking_tokens": token_usage.get("thinking_tokens"),
+                        "total_tokens": token_usage.get("total_tokens"),
+                        "latency_ms": round(pure_api_latency_ms, 2) if pure_api_latency_ms is not None else None,
+                        "attempts": attempts_count,
+                    },
+                )
             else:
                 if llm_res.circuit_open:
                     logger.warning("AnswerWriter: Gemini circuit breaker OPEN, routing straight to deterministic fallback.")
@@ -510,8 +522,8 @@ def answer_writer_node(state: EvidenceFlowState) -> Dict[str, Any]:
         "llm_status": llm_status,
         "circuit_breaker_open": circuit_open,
         "gemini_pure_api_latency_ms": round(pure_api_latency_ms, 3) if pure_api_latency_ms is not None else None,
-        "gemini_attempts": attempts_count if synthesis_mode == "llm" else None,
-        "gemini_sleep_duration_ms": round(total_sleep_ms, 3) if synthesis_mode == "llm" else 0.0,
+        "gemini_attempts": attempts_count if (llm_attempted and attempts_count > 0) else None,
+        "gemini_sleep_duration_ms": round(total_sleep_ms, 3) if (llm_attempted and attempts_count > 0) else 0.0,
         **token_usage,
     }
 

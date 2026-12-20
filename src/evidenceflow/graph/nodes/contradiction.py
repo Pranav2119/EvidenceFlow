@@ -15,7 +15,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from evidenceflow.config import get_settings
-from evidenceflow.llm_resilience import create_gemini_client, invoke_gemini_with_resilience
+from evidenceflow.llm_resilience import create_gemini_client, get_effective_llm_timeout, invoke_gemini_with_resilience
 from evidenceflow.memory.graph_client import record_passage_relationship
 from evidenceflow.state import EvidenceFlowState, extract_gemini_token_usage
 
@@ -29,7 +29,7 @@ def _get_contradiction_client(api_key: str):
     global _gemini_contradiction_client
     if _gemini_contradiction_client is None:
         settings = get_settings()
-        timeout_s = float(getattr(settings, "LLM_TIMEOUT_SECONDS", 30.0))
+        timeout_s = get_effective_llm_timeout(settings)
         _gemini_contradiction_client = create_gemini_client(api_key=api_key, timeout_seconds=timeout_s)
     return _gemini_contradiction_client
 

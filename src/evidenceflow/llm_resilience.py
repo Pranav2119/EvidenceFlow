@@ -153,6 +153,20 @@ def reset_gemini_circuit_breaker() -> None:
     _shared_breaker.reset()
 
 
+def get_effective_llm_timeout(settings: Optional[Any]) -> float:
+    """Returns DEMO_LLM_TIMEOUT_SECONDS in demo mode, else LLM_TIMEOUT_SECONDS."""
+    if settings is not None and bool(getattr(settings, "DEMO_MODE", False)):
+        return float(getattr(settings, "DEMO_LLM_TIMEOUT_SECONDS", 20.0))
+    return float(getattr(settings, "LLM_TIMEOUT_SECONDS", 30.0))
+
+
+def get_effective_llm_max_retries(settings: Optional[Any]) -> int:
+    """Returns DEMO_LLM_MAX_RETRIES in demo mode, else LLM_MAX_RETRIES."""
+    if settings is not None and bool(getattr(settings, "DEMO_MODE", False)):
+        return int(getattr(settings, "DEMO_LLM_MAX_RETRIES", 1))
+    return int(getattr(settings, "LLM_MAX_RETRIES", 2))
+
+
 def create_gemini_client(api_key: str, timeout_seconds: float = 30.0) -> Any:
     """Creates a google.genai.Client configured with an HTTP request timeout in milliseconds."""
     from google import genai
@@ -237,12 +251,12 @@ def invoke_gemini_with_resilience(
     eff_timeout = float(
         timeout_seconds
         if timeout_seconds is not None
-        else getattr(settings, "LLM_TIMEOUT_SECONDS", 30.0)
+        else get_effective_llm_timeout(settings)
     )
     eff_retries = int(
         max_retries
         if max_retries is not None
-        else getattr(settings, "LLM_MAX_RETRIES", 2)
+        else get_effective_llm_max_retries(settings)
     )
     eff_backoff = float(
         backoff_seconds

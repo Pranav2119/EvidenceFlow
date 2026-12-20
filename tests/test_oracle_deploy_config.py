@@ -143,3 +143,37 @@ def test_production_env_defaults_log_query_text_off_and_refuses_placeholders():
     assert prod.should_log_query_text() is False
     assert prod.DEMO_DAILY_QUERY_CAP == 150
     assert prod.DEMO_DAILY_GEMINI_CALL_CAP == 200
+    assert prod.DEMO_LLM_TIMEOUT_SECONDS == 20.0
+    assert prod.DEMO_LLM_MAX_RETRIES == 1
+
+
+def test_phase10_env_example_docs_compose_and_nightly_contract():
+    import json
+
+    env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    assert "DEMO_DAILY_QUERY_CAP=100" in env_example
+    assert "DEMO_DAILY_GEMINI_CALL_CAP=200" in env_example
+    assert "DEMO_LLM_TIMEOUT_SECONDS=20" in env_example
+    assert "DEMO_LLM_MAX_RETRIES=1" in env_example
+
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+    app_env = compose["services"]["app"]["environment"]
+    assert "${DEMO_LLM_TIMEOUT_SECONDS" in app_env["DEMO_LLM_TIMEOUT_SECONDS"]
+    assert "${DEMO_LLM_MAX_RETRIES" in app_env["DEMO_LLM_MAX_RETRIES"]
+
+    known_lim = (ROOT / "docs" / "known-limitations.md").read_text(encoding="utf-8")
+    assert "how many passages reach Gemini" in known_lim
+    assert "RERANKER_CANDIDATE_POOL" in known_lim and "4" in known_lim
+    assert "RETRIEVAL_TRIM_TAIL" in known_lim and "false" in known_lim
+
+    nightly_yml = (ROOT / ".github" / "workflows" / "nightly-gemini.yml").read_text(encoding="utf-8")
+    assert "exit 1" in nightly_yml
+    assert "has_key" not in nightly_yml
+    assert "fallback_cases_count" in nightly_yml
+    assert "gemini_calls_used" in nightly_yml
+    assert "< 15" in nightly_yml
+
+    nightly_data = json.loads((ROOT / "data" / "benchmarks" / "nightly_gemini_subset_10.json").read_text(encoding="utf-8"))
+    ids = {c["id"] for c in nightly_data["cases"]}
+    assert {"d22", "d30", "d40", "d36"}.issubset(ids)
+    assert len(nightly_data["cases"]) == 14

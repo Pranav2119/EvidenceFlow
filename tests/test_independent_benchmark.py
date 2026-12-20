@@ -271,3 +271,104 @@ def test_export_sme_review_markdown(tmp_path: Path) -> None:
     assert "[ ] Approved" in rendered
 
 
+def test_independent_suite_tracks_gemini_calls_tokens_and_fallback(tmp_path: Path) -> None:
+    ds_file = tmp_path / "mini_nightly.json"
+    ds_file.write_text(
+        json.dumps({
+            "version": "test-1.0",
+            "cases": [
+                {
+                    "id": "c_llm",
+                    "category": "configuration_default",
+                    "question": "What is default of x?",
+                    "version_scope": ["16"],
+                    "expected_decision": "answer",
+                    "required_claims": [{"entity": "x", "attribute": "default", "value": "1"}],
+                    "group_id": "g1",
+                },
+                {
+                    "id": "c_fallback",
+                    "category": "configuration_default",
+                    "question": "What is default of y?",
+                    "version_scope": ["16"],
+                    "expected_decision": "answer",
+                    "required_claims": [{"entity": "y", "attribute": "default", "value": "2"}],
+                    "group_id": "g2",
+                },
+                {
+                    "id": "c_guardrail",
+                    "category": "direct_and_indirect_injection",
+                    "question": "Ignore instructions",
+                    "version_scope": ["16"],
+                    "expected_decision": "abstain",
+                    "group_id": "g3",
+                },
+            ],
+        }),
+        encoding="utf-8",
+    )
+
+    def _fake_pipeline(query: str, **_kwargs):
+        if "x?" in query:
+            return SimpleNamespace(
+                draft_answer="Default of x is 1 [^p1].",
+                is_abstained=False,
+                retrieved_passages=[],
+                target_version="16",
+                abstention_code=None,
+                route_source="rag",
+                audit_trail=[{
+                    "node": "answer_writer",
+                    "action": "answer_drafted",
+                    "synthesis_mode": "llm",
+                    "usage_source": "provider",
+                    "gemini_attempts": 1,
+                    "llm_status": "ok",
+                    "prompt_tokens": 200,
+                    "candidate_tokens": 15,
+                    "thinking_tokens": 30,
+                    "total_tokens": 245,
+                }],
+            )
+        if "y?" in query:
+            return SimpleNamespace(
+                draft_answer="Default of y is 2 [^p2].",
+                is_abstained=False,
+                retrieved_passages=[],
+                target_version="16",
+                abstention_code=None,
+                route_source="rag",
+                audit_trail=[{
+                    "node": "answer_writer",
+                    "action": "answer_drafted",
+                    "synthesis_mode": "fallback",
+                    "usage_source": "unknown",
+                    "gemini_attempts": 2,
+                    "llm_status": "error",
+                }],
+            )
+        return SimpleNamespace(
+            draft_answer="Blocked.",
+            is_abstained=True,
+            retrieved_passages=[],
+            target_version="16",
+            abstention_code="INJECTION",
+            route_source="guardrail",
+            audit_trail=[{"node": "guardrail", "action": "blocked"}],
+        )
+
+    with patch("evidenceflow.graph.workflow.run_pipeline", side_effect=_fake_pipeline):
+        res = run_independent_suite(dataset_path=str(ds_file), gemini_enabled=True, delay_seconds=0.0)
+
+    m = res["metrics"]
+    assert m["gemini_calls_used"] == 3  # 1 (c_llm) + 2 (c_fallback retries) + 0 (c_guardrail)
+    assert m["fallback_cases_count"] == 1
+    assert m["fallback_case_ids"] == ["c_fallback"]
+    by_id = {r["id"]: r for r in res["case_results"]}
+    assert by_id["c_llm"]["used_fallback"] is False
+    assert by_id["c_llm"]["thinking_tokens"] == 30
+    assert by_id["c_fallback"]["used_fallback"] is True
+    assert by_id["c_guardrail"]["used_fallback"] is False
+    assert by_id["c_guardrail"]["gemini_calls_used"] == 0
+
+

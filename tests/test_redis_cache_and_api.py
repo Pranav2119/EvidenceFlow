@@ -940,3 +940,101 @@ def test_prewarm_checks_cache_before_querying_so_restarts_spend_zero_quota():
     assert second["skipped_cached"] == 2
     assert second["failed"] == 0
     assert all(url.endswith("/v1/cache/probe") for url, _ in calls)
+
+
+def test_cache_probe_requires_api_key_and_is_rate_limited():
+    """POST /v1/cache/probe requires a valid API key and enforces per-key rate limiting (429 / 503)."""
+    from evidenceflow.api.rate_limiter import RateLimitResult, RateLimiterUnavailableError
+
+    fake_cfg = SimpleNamespace(
+        API_KEY="valid-probe-api-key-123456",
+        API_KEYS_JSON="",
+        APP_ENV="development",
+        REDIS_ENABLED=False,
+        DEMO_MODE=True,
+        DEMO_DAILY_QUERY_CAP=100,
+        DEMO_DAILY_GEMINI_CALL_CAP=200,
+        DAILY_LLM_BUDGET_USD=5.0,
+        GEMINI_MODEL="gemini-3.5-flash-lite",
+        GEMINI_INPUT_USD_PER_1M=0.30,
+        GEMINI_OUTPUT_USD_PER_1M=2.50,
+    )
+
+    class _FakeLimiter:
+        def __init__(self, limit: int = 2) -> None:
+            self.limit = limit
+            self.count = 0
+            self.unavailable = False
+
+        def check(self, _subject: str) -> RateLimitResult:
+            if self.unavailable:
+                raise RateLimiterUnavailableError("redis down")
+            self.count += 1
+            if self.count <= self.limit:
+                return RateLimitResult(
+                    allowed=True,
+                    limit=self.limit,
+                    remaining=self.limit - self.count,
+                    reset_after_seconds=60,
+                )
+            return RateLimitResult(
+                allowed=False,
+                limit=self.limit,
+                remaining=0,
+                reset_after_seconds=42,
+            )
+
+    limiter = _FakeLimiter(limit=2)
+    probe_calls = []
+
+    def fake_probe(query: str, version: str | None) -> bool:
+        probe_calls.append((query, version))
+        return True
+
+    app = create_app(
+        rate_limiter=limiter,  # type: ignore[arg-type]
+        settings_provider=lambda: fake_cfg,
+        cache_hit_probe=fake_probe,
+    )
+    client = TestClient(app)
+
+    # 1. Missing API key -> 401 and probe never executed
+    r_missing = client.post("/v1/cache/probe", json={"query": "What is shared_buffers?"})
+    assert r_missing.status_code == 401
+    assert probe_calls == []
+
+    # 2. Invalid API key -> 401 and probe never executed
+    r_bad = client.post(
+        "/v1/cache/probe",
+        json={"query": "What is shared_buffers?"},
+        headers={"X-API-Key": "wrong-key"},
+    )
+    assert r_bad.status_code == 401
+    assert probe_calls == []
+
+    # 3. Valid API key -> 200 with rate-limit headers
+    headers = {"X-API-Key": "valid-probe-api-key-123456"}
+    r_ok1 = client.post("/v1/cache/probe", json={"query": "What is shared_buffers?"}, headers=headers)
+    assert r_ok1.status_code == 200
+    assert r_ok1.json() == {"cached": True}
+    assert r_ok1.headers["X-RateLimit-Limit"] == "2"
+    assert r_ok1.headers["X-RateLimit-Remaining"] == "1"
+    assert "X-RateLimit-Reset" in r_ok1.headers
+
+    r_ok2 = client.post("/v1/cache/probe", json={"query": "What is work_mem?"}, headers=headers)
+    assert r_ok2.status_code == 200
+    assert r_ok2.headers["X-RateLimit-Remaining"] == "0"
+    assert len(probe_calls) == 2
+
+    # 4. Third request exceeds rate limit -> 429 with Retry-After and probe NOT executed
+    r_429 = client.post("/v1/cache/probe", json={"query": "What is wal_level?"}, headers=headers)
+    assert r_429.status_code == 429
+    assert r_429.headers["Retry-After"] == "42"
+    assert r_429.headers["X-RateLimit-Remaining"] == "0"
+    assert len(probe_calls) == 2
+
+    # 5. Rate limiter outage -> 503 fail-closed
+    limiter.unavailable = True
+    r_503 = client.post("/v1/cache/probe", json={"query": "What is wal_level?"}, headers=headers)
+    assert r_503.status_code == 503
+    assert len(probe_calls) == 2

@@ -403,7 +403,12 @@ def test_run_query_with_progress_emits_initial_and_slow_notes():
     assert slow_events[0] == (PROGRESS_RUNNING_MESSAGE, False)
     assert slow_events[1][1] is True
     assert "10 seconds" in slow_events[1][0]
+    assert "42 seconds" in slow_events[1][0]
+    assert "backup mode" in slow_events[1][0].lower()
     assert "example buttons" in slow_events[1][0].lower()
+
+    from evidenceflow.ui.client import DEFAULT_API_TIMEOUT_SECONDS
+    assert DEFAULT_API_TIMEOUT_SECONDS >= 42.0
 
 
 def test_streamlit_app_shows_waiting_messages_during_slow_query(monkeypatch):

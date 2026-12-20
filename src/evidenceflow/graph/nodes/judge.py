@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
 from evidenceflow.config import get_settings
-from evidenceflow.llm_resilience import create_gemini_client, invoke_gemini_with_resilience
+from evidenceflow.llm_resilience import create_gemini_client, get_effective_llm_timeout, invoke_gemini_with_resilience
 from evidenceflow.state import EvidenceFlowState, extract_gemini_token_usage
 from evidenceflow.graph.nodes.verifier import (
     extract_claimed_values,
@@ -47,7 +47,7 @@ def get_gemini_judge_client():
         api_key = getattr(settings, "GEMINI_API_KEY", None)
         if not api_key or len(api_key) <= 15 or "placeholder" in api_key.lower():
             return None
-        timeout_s = float(getattr(settings, "LLM_TIMEOUT_SECONDS", 30.0))
+        timeout_s = get_effective_llm_timeout(settings)
         _gemini_judge_client = create_gemini_client(api_key=api_key, timeout_seconds=timeout_s)
     return _gemini_judge_client
 

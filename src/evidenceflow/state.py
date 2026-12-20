@@ -72,6 +72,7 @@ def extract_gemini_token_usage(response: Any) -> Dict[str, int]:
     raw = {
         "prompt_tokens": getattr(meta, "prompt_token_count", None),
         "candidate_tokens": getattr(meta, "candidates_token_count", None),
+        "thinking_tokens": getattr(meta, "thoughts_token_count", None),
         "total_tokens": getattr(meta, "total_token_count", None),
     }
     parsed: Dict[str, int] = {}
@@ -82,5 +83,9 @@ def extract_gemini_token_usage(response: Any) -> Dict[str, int]:
         return {}
     parsed.setdefault("prompt_tokens", 0)
     parsed.setdefault("candidate_tokens", 0)
-    parsed.setdefault("total_tokens", parsed["prompt_tokens"] + parsed["candidate_tokens"])
+    parsed.setdefault("thinking_tokens", 0)
+    parsed.setdefault(
+        "total_tokens",
+        parsed["prompt_tokens"] + parsed["candidate_tokens"] + parsed["thinking_tokens"],
+    )
     return parsed
