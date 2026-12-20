@@ -468,8 +468,11 @@ def run_pipeline(
         "audit_trail": [],
     }
 
+    from evidenceflow.llm_resilience import request_gemini_deadline
+
     config = {"configurable": {"thread_id": thread_id}}
-    result = app.invoke(initial_input, config=config)
+    with request_gemini_deadline(get_settings()):
+        result = app.invoke(initial_input, config=config)
 
     state = EvidenceFlowState(**result) if isinstance(result, dict) else result
     target_ver = state.target_version or (version or "16")

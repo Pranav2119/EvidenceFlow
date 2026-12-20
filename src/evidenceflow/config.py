@@ -344,6 +344,25 @@ class Settings(BaseSettings):
         ge=0,
         description="Overridable retry attempts after an initial transient Gemini failure when DEMO_MODE=true",
     )
+    DEMO_REQUEST_GEMINI_DEADLINE_SECONDS: float = Field(
+        default=20.0,
+        ge=0.05,
+        description="Single shared wall-clock deadline (seconds) across all Gemini calls in one request when DEMO_MODE=true",
+    )
+    DEMO_FALLBACK_POLICY: str = Field(
+        default="abstain",
+        description="Fallback behavior when Gemini fails or hits the deadline in DEMO_MODE=true: 'abstain' or 'fallback_answer'",
+    )
+
+    @field_validator("DEMO_FALLBACK_POLICY", mode="before")
+    @classmethod
+    def _validate_demo_fallback_policy(cls, value):
+        clean = str(value or "abstain").strip().lower()
+        if clean not in {"abstain", "fallback_answer"}:
+            raise ValueError(
+                f"Invalid DEMO_FALLBACK_POLICY={value!r}. Expected 'abstain' or 'fallback_answer'."
+            )
+        return clean
 
     # --- MCP Transport & Authentication Settings ---
     MCP_TRANSPORT: str = Field(

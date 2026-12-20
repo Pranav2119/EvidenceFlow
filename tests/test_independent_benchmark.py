@@ -361,13 +361,18 @@ def test_independent_suite_tracks_gemini_calls_tokens_and_fallback(tmp_path: Pat
         res = run_independent_suite(dataset_path=str(ds_file), gemini_enabled=True, delay_seconds=0.0)
 
     m = res["metrics"]
-    assert m["gemini_calls_used"] == 3  # 1 (c_llm) + 2 (c_fallback retries) + 0 (c_guardrail)
+    assert m["gemini_model"]
+    assert m["gemini_logical_calls_used"] == 2  # 1 (c_llm) + 1 (c_fallback) + 0 (c_guardrail)
+    assert m["gemini_attempts_used"] == 3  # 1 (c_llm) + 2 (c_fallback retries) + 0 (c_guardrail)
+    assert m["gemini_calls_used"] == 2  # tracks logical calls
     assert m["fallback_cases_count"] == 1
     assert m["fallback_case_ids"] == ["c_fallback"]
     by_id = {r["id"]: r for r in res["case_results"]}
     assert by_id["c_llm"]["used_fallback"] is False
     assert by_id["c_llm"]["thinking_tokens"] == 30
     assert by_id["c_fallback"]["used_fallback"] is True
+    assert by_id["c_fallback"]["gemini_logical_calls_used"] == 1
+    assert by_id["c_fallback"]["gemini_attempts_used"] == 2
     assert by_id["c_guardrail"]["used_fallback"] is False
     assert by_id["c_guardrail"]["gemini_calls_used"] == 0
 

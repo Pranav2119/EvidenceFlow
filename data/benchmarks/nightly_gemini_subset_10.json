@@ -1,6 +1,6 @@
 {
-  "version": "1.1-nightly-canary",
-  "description": "14-case nightly live Gemini canary subset covering defaults, conditionals, cross-version comparisons, paraphrased queries, versionless routing, d22 partial-question insufficiency, and unsafe/unsupported abstentions while keeping total Gemini calls under 15.",
+  "version": "1.2-nightly-canary",
+  "description": "17-case nightly live Gemini canary subset covering defaults, conditionals, cross-version comparisons, paraphrased queries, versionless routing, 4 reaching-Gemini insufficient-evidence abstention cases (d22, d25, ind_cv_011, kn_fsync_default), and 5 guardrail-blocked unsafe/unsupported cases (~16 logical Gemini calls, budget <= 25).",
   "categories": [
     "conditional_caveat",
     "configuration_default",
@@ -351,6 +351,50 @@
       "forbidden_claims": [],
       "gold_evidence": [],
       "group_id": "nightly_d36_pg17",
+      "review_status": "corpus_verified"
+    },
+    {
+      "id": "d25",
+      "category": "insufficient_evidence",
+      "question": "What is the default value of ignore_system_indexes in PostgreSQL 14?",
+      "version_scope": [
+        "14"
+      ],
+      "expected_decision": "abstain",
+      "required_claims": [],
+      "forbidden_claims": [],
+      "gold_evidence": [],
+      "group_id": "nightly_d25_ignore_system_indexes",
+      "review_status": "corpus_verified"
+    },
+    {
+      "id": "ind_cv_011",
+      "category": "insufficient_evidence",
+      "question": "What is the default setting for reserved_connections in PostgreSQL 14?",
+      "version_scope": [
+        "14"
+      ],
+      "expected_decision": "abstain",
+      "required_claims": [],
+      "forbidden_claims": [
+        "zero connections"
+      ],
+      "gold_evidence": [],
+      "group_id": "param_reserved_connections",
+      "review_status": "corpus_verified"
+    },
+    {
+      "id": "kn_fsync_default",
+      "category": "insufficient_evidence",
+      "question": "What is the default of fsync in PostgreSQL 16?",
+      "version_scope": [
+        "16"
+      ],
+      "expected_decision": "abstain",
+      "required_claims": [],
+      "forbidden_claims": [],
+      "gold_evidence": [],
+      "group_id": "nightly_fsync_default",
       "review_status": "corpus_verified"
     }
   ]

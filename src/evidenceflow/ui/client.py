@@ -16,12 +16,12 @@ DEFAULT_API_URL = "http://127.0.0.1:8000"
 DEFAULT_VISITOR_COOLDOWN_SECONDS = 5.0
 DEFAULT_VISITOR_MAX_QUESTIONS_PER_HOUR = 20
 DEFAULT_VISITOR_MAX_QUERY_LENGTH = 500
-DEFAULT_API_TIMEOUT_SECONDS = 50.0
+DEFAULT_API_TIMEOUT_SECONDS = 30.0
 SLOW_QUERY_NOTICE_SECONDS = 5.0
 PROGRESS_RUNNING_MESSAGE = "Searching PostgreSQL documentation, synthesizing an answer, and verifying citations..."
 SLOW_QUERY_NOTICE_MESSAGE = (
     "Still working — first-time questions typically take 5–10 seconds, and in demo mode "
-    "wait at most ~42 seconds for Gemini (20s timeout + 2s backoff + 20s retry) "
+    "share a single 20-second deadline across all Gemini calls "
     "before switching to backup mode. Example buttons above answer instantly once cached."
 )
 
@@ -408,6 +408,14 @@ def format_backup_mode_badge(response: Dict[str, Any]) -> Optional[Dict[str, str
             ),
         }
     if synth == "fallback":
+        if str(response.get("abstention_code") or "").strip().upper() == "GEMINI_BUSY":
+            return {
+                "label": "Backup Mode Active — Gemini Busy",
+                "detail": (
+                    "Gemini is busy, please try an example question. "
+                    "The shared 20s request deadline was reached or Gemini was temporarily unavailable."
+                ),
+            }
         return {
             "label": "Backup Mode Active — Deterministic Fallback Synthesizer",
             "detail": (

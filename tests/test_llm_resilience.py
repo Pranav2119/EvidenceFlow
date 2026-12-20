@@ -498,6 +498,7 @@ def test_answer_writer_demo_timeout_sets_fallback_badge_flag(monkeypatch):
     monkeypatch.setattr(settings, "DEMO_MODE", True)
     monkeypatch.setattr(settings, "DEMO_LLM_TIMEOUT_SECONDS", 0.05)
     monkeypatch.setattr(settings, "DEMO_LLM_MAX_RETRIES", 1)
+    monkeypatch.setattr(settings, "DEMO_FALLBACK_POLICY", "fallback_answer")
     monkeypatch.setattr(settings, "LLM_RETRY_BACKOFF_SECONDS", 0.0)
 
     def hang(*_args, **_kwargs):
@@ -531,3 +532,88 @@ def test_answer_writer_demo_timeout_sets_fallback_badge_flag(monkeypatch):
     badge = format_backup_mode_badge({"synthesis_mode": res["synthesis_mode"], "circuit_breaker_open": False})
     assert badge is not None
     assert "Backup Mode" in badge["label"]
+
+
+def test_shared_request_deadline_stops_second_node_and_abstain_policy(monkeypatch):
+    from evidenceflow.config import Settings
+    from evidenceflow.llm_resilience import request_gemini_deadline
+    from evidenceflow.ui.client import format_backup_mode_badge
+
+    # Default policy is 'abstain' and deadline is 20s; invalid values rejected
+    demo_cfg = Settings(_env_file=None, DEMO_MODE=True)
+    assert demo_cfg.DEMO_REQUEST_GEMINI_DEADLINE_SECONDS == 20.0
+    assert demo_cfg.DEMO_FALLBACK_POLICY == "abstain"
+    with pytest.raises(ValueError, match="DEMO_FALLBACK_POLICY"):
+        Settings(_env_file=None, DEMO_MODE=True, DEMO_FALLBACK_POLICY="invalid_mode")
+
+    # Shared deadline stops later Gemini calls immediately once exhausted
+    mock_client = MagicMock()
+
+    def slow_hang(*_args, **_kwargs):
+        time.sleep(0.35)
+        return MagicMock(text="too late")
+
+    mock_client.models.generate_content.side_effect = slow_hang
+
+    cb = CircuitBreaker(failure_threshold=5, cooldown_seconds=10.0)
+    with request_gemini_deadline(timeout_seconds=0.06):
+        r1 = invoke_gemini_with_resilience(
+            client=mock_client,
+            model="gemini-3.5-flash-lite",
+            contents="call 1 (contradiction)",
+            breaker=cb,
+            timeout_seconds=5.0,
+            max_retries=2,
+            backoff_seconds=2.0,
+        )
+        r2 = invoke_gemini_with_resilience(
+            client=mock_client,
+            model="gemini-3.5-flash-lite",
+            contents="call 2 (answer_writer)",
+            breaker=cb,
+            timeout_seconds=5.0,
+            max_retries=2,
+            backoff_seconds=2.0,
+        )
+    assert r1.ok is False and r1.timed_out is True and r1.attempts == 1
+    assert r2.ok is False and r2.timed_out is True and r2.attempts == 0
+    assert r2.error == "REQUEST_DEADLINE_EXCEEDED"
+    assert mock_client.models.generate_content.call_count == 1
+
+    # DEMO_FALLBACK_POLICY='abstain' returns busy message + backup badge + abstained=True
+    settings = get_settings()
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "AIzaSyFakeKeyForDemoAbstain12345")
+    monkeypatch.setattr(settings, "DEMO_MODE", True)
+    monkeypatch.setattr(settings, "DEMO_REQUEST_GEMINI_DEADLINE_SECONDS", 0.05)
+    monkeypatch.setattr(settings, "DEMO_FALLBACK_POLICY", "abstain")
+    monkeypatch.setattr(settings, "LLM_RETRY_BACKOFF_SECONDS", 0.0)
+
+    state = EvidenceFlowState(
+        query="What is the default of synth_busy_knob in PostgreSQL 16?",
+        target_version="16",
+        retrieved_passages=[{
+            "chunk_id": "pg16-synth-busy-knob",
+            "doc_name": "runtime-config-client.html",
+            "section": "Client Defaults",
+            "title": "synth_busy_knob ( integer )",
+            "content": "Parameter: synth_busy_knob ( integer )\n\nThe default is 42.",
+        }],
+    )
+    with (
+        patch("evidenceflow.graph.nodes.answer_writer._get_writer_client", return_value=mock_client),
+        request_gemini_deadline(timeout_seconds=0.05),
+    ):
+        res = answer_writer_node(state)
+
+    assert res["is_abstained"] is True
+    assert res["abstention_code"] == "GEMINI_BUSY"
+    assert "Gemini is busy, please try an example question" in res["draft_answer"]
+    assert res["synthesis_mode"] == "fallback"
+    badge = format_backup_mode_badge({
+        "synthesis_mode": res["synthesis_mode"],
+        "abstention_code": res["abstention_code"],
+        "circuit_breaker_open": False,
+    })
+    assert badge is not None
+    assert "Backup Mode Active" in badge["label"]
+    assert "Gemini Busy" in badge["label"]
