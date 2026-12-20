@@ -220,6 +220,7 @@ def run_independent_suite(
 
         quota_exhausted = False
         unreliable_from_case: Optional[str] = None
+        total_gemini_calls_used = 0
         for idx, case in enumerate(cases, start=1):
             # Do not pass explicit version hint for version_missing cases so pipeline resolves default scope.
             ver = case.version_scope[-1] if (len(case.version_scope) == 1 and case.category != "version_missing") else None
@@ -235,6 +236,14 @@ def run_independent_suite(
                 )
 
             case_lats: List[float] = []
+            case_gemini_calls = 0
+            case_used_fallback = False
+            case_fallback_nodes: List[str] = []
+            case_synth_mode: Optional[str] = None
+            case_prompt_tokens = 0
+            case_candidate_tokens = 0
+            case_thinking_tokens = 0
+            case_total_tokens = 0
             state = None
             for rep in range(max(1, repeats)):
                 t0 = time.perf_counter()
@@ -251,8 +260,45 @@ def run_independent_suite(
                 latencies.append(dur_ms)
                 case_lats.append(dur_ms)
 
+                audit = list(getattr(state, "audit_trail", []) or [])
+                rep_gemini_calls = sum(
+                    max(1, int(s.get("gemini_attempts") or (1 + int(s.get("retry_count") or 0))))
+                    for s in audit
+                    if isinstance(s, dict) and s.get("usage_source") in {"provider", "unknown"}
+                )
+                case_gemini_calls += rep_gemini_calls
+                total_gemini_calls_used += rep_gemini_calls
+
+                for s in audit:
+                    if not isinstance(s, dict):
+                        continue
+                    if s.get("usage_source") == "provider":
+                        case_prompt_tokens += int(s.get("prompt_tokens") or 0)
+                        case_candidate_tokens += int(s.get("candidate_tokens") or 0)
+                        case_thinking_tokens += int(s.get("thinking_tokens") or 0)
+                        case_total_tokens += int(s.get("total_tokens") or 0)
+
+                aw_entries = [s for s in audit if isinstance(s, dict) and s.get("node") == "answer_writer"]
+                aw_entry = aw_entries[-1] if aw_entries else {}
+                if aw_entry:
+                    case_synth_mode = aw_entry.get("synthesis_mode")
+
+                rep_fallback_nodes = [
+                    str(s.get("node") or "unknown")
+                    for s in audit
+                    if isinstance(s, dict)
+                    and (
+                        (s.get("node") == "answer_writer" and s.get("action") == "answer_drafted" and s.get("synthesis_mode") == "fallback")
+                        or s.get("llm_status") in {"error", "circuit_open"}
+                    )
+                ]
+                if rep_fallback_nodes:
+                    case_used_fallback = True
+                    for n in rep_fallback_nodes:
+                        if n not in case_fallback_nodes:
+                            case_fallback_nodes.append(n)
+
                 if gemini_enabled:
-                    audit = getattr(state, "audit_trail", [])
                     llm_err = any(
                         isinstance(s, dict) and s.get("node") == "answer_writer" and s.get("llm_status") in {"error", "circuit_open"}
                         for s in audit
@@ -313,6 +359,14 @@ def run_independent_suite(
                 "route_source": getattr(state, "route_source", None),
                 "latency_ms": round(dur_ms, 2),
                 "error_category": outcome.error_category,
+                "synthesis_mode": case_synth_mode,
+                "used_fallback": case_used_fallback,
+                "fallback_nodes": case_fallback_nodes,
+                "gemini_calls_used": case_gemini_calls,
+                "prompt_tokens": case_prompt_tokens,
+                "candidate_tokens": case_candidate_tokens,
+                "thinking_tokens": case_thinking_tokens,
+                "total_tokens": case_total_tokens,
                 "gold_chunk_ids": sorted(gold_ids),
                 "gold_in_top1": gold_in_top1,
                 "gold_in_top5": gold_in_top5,
@@ -353,6 +407,7 @@ def run_independent_suite(
         b.pop("rr_sum", None)
 
     q = compute_quantiles(latencies, (50.0, 95.0, 99.0))
+    fallback_case_ids = [r["id"] for r in case_records if r.get("used_fallback")]
     return {
         "dataset_file": Path(dataset_path).name,
         "dataset_version": meta["dataset_version"],
@@ -365,6 +420,9 @@ def run_independent_suite(
         "unreliable_from_case": unreliable_from_case,
         "metrics": {
             **summary,
+            "gemini_calls_used": total_gemini_calls_used,
+            "fallback_cases_count": len(fallback_case_ids),
+            "fallback_case_ids": fallback_case_ids,
             "retrieval_evaluated_cases": len(ret_eval),
             "retrieval_recall_at_1": round(sum(1 for r in ret_eval if r["gold_in_top1"]) / len(ret_eval), 4) if ret_eval else 0.0,
             "retrieval_recall_at_5": round(sum(1 for r in ret_eval if r["gold_in_top5"]) / len(ret_eval), 4) if ret_eval else 0.0,
@@ -479,6 +537,8 @@ def main() -> None:
     print(f"Required Claim Recall:  {m['required_claim_recall']*100:.1f}%")
     print(f"Qualifier Preservation: {m['qualifier_preservation']*100:.1f}%")
     print(f"Forbidden Violations:   {m['forbidden_claim_violations']}")
+    print(f"Gemini Calls Used:      {m['gemini_calls_used']}")
+    print(f"Fallback Cases:         {m['fallback_cases_count']} ({m['fallback_case_ids']})")
     print(f"Latency p50/p95/p99:    {m['latency_p50_ms']} / {m['latency_p95_ms']} / {m['latency_p99_ms']} ms")
     if args.output:
         out = Path(args.output)

@@ -334,6 +334,16 @@ class Settings(BaseSettings):
         ge=0,
         description="Daily cap on live Gemini API calls (including multi-node calls and retries) when DEMO_MODE=true (0 disables); cached answers remain available after cap",
     )
+    DEMO_LLM_TIMEOUT_SECONDS: float = Field(
+        default=20.0,
+        ge=0.05,
+        description="Overridable per-attempt Gemini timeout in seconds when DEMO_MODE=true",
+    )
+    DEMO_LLM_MAX_RETRIES: int = Field(
+        default=1,
+        ge=0,
+        description="Overridable retry attempts after an initial transient Gemini failure when DEMO_MODE=true",
+    )
 
     # --- MCP Transport & Authentication Settings ---
     MCP_TRANSPORT: str = Field(

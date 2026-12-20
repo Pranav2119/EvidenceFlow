@@ -16,12 +16,13 @@ DEFAULT_API_URL = "http://127.0.0.1:8000"
 DEFAULT_VISITOR_COOLDOWN_SECONDS = 5.0
 DEFAULT_VISITOR_MAX_QUESTIONS_PER_HOUR = 20
 DEFAULT_VISITOR_MAX_QUERY_LENGTH = 500
+DEFAULT_API_TIMEOUT_SECONDS = 50.0
 SLOW_QUERY_NOTICE_SECONDS = 5.0
 PROGRESS_RUNNING_MESSAGE = "Searching PostgreSQL documentation, synthesizing an answer, and verifying citations..."
 SLOW_QUERY_NOTICE_MESSAGE = (
-    "Still working — first-time questions can take up to about 10 seconds "
-    "while running retrieval, Gemini synthesis, and verification. "
-    "Example buttons above answer instantly once cached."
+    "Still working — first-time questions typically take 5–10 seconds, and in demo mode "
+    "wait at most ~42 seconds for Gemini (20s timeout + 2s backoff + 20s retry) "
+    "before switching to backup mode. Example buttons above answer instantly once cached."
 )
 
 EXAMPLE_QUESTIONS: List[Dict[str, Optional[str]]] = [
@@ -155,7 +156,7 @@ def query_api(
     thread_id: Optional[str] = None,
     enable_cache: bool = True,
     enable_memory: bool = False,
-    timeout_seconds: float = 30.0,
+    timeout_seconds: float = DEFAULT_API_TIMEOUT_SECONDS,
 ) -> Dict[str, Any]:
     """Submits a question to POST /v1/query and returns the parsed JSON response."""
     base = (api_url or DEFAULT_API_URL).strip().rstrip("/")
