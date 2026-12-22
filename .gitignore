@@ -34,3 +34,7 @@ data/raw/
 *.swo
 .DS_Store
 Thumbs.db
+
+# Local generated launch/demo video outputs
+brag-output/
+
